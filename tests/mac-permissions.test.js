@@ -134,14 +134,17 @@ test('automation requests send a read-only Apple Event to an allowlisted target 
   calls.length = 0;
   const spotify = await requestAutomationTarget('spotify', { exec: success, platform: 'darwin' });
   assert.equal(spotify.status, 'granted');
+  assert.equal(spotify.playbackReadable, true);
   assert.equal(calls[1].command, 'osascript');
-  assert.match(calls[1].args[1], /tell application "Spotify" to get player state/);
+  assert.match(calls[1].args[1], /tell application "Spotify" to get name/);
+  assert.match(calls[2].args[1], /tell application "Spotify" to get player state/);
 
   calls.length = 0;
   const deezer = await requestAutomationTarget('deezer', { exec: success, platform: 'darwin' });
   assert.equal(deezer.status, 'granted');
   assert.deepEqual(calls[0].args, ['-x', 'Deezer']);
-  assert.match(calls[1].args[1], /tell application "Deezer" to get player state/);
+  assert.match(calls[1].args[1], /tell application "Deezer" to get name/);
+  assert.match(calls[2].args[1], /tell application "Deezer" to get player state/);
 
   let sent = false;
   const notRunning = await requestAutomationTarget('spotify', {
@@ -167,10 +170,16 @@ test('Section 13 exposes per-target request, settings, verification, and macOS i
   assert.match(html, /data-target="systemEvents"/);
   assert.match(html, /data-target="spotify"/);
   assert.match(html, /data-target="deezer"/);
+  assert.match(html, /data-target="musicPlayback"/);
   assert.match(html, /id="browser-targets"/);
-  assert.equal((html.match(/data-target-request/g) || []).length, 3);
-  assert.equal((html.match(/data-target-settings/g) || []).length, 3);
-  assert.equal((html.match(/data-target-verify/g) || []).length, 3);
+  assert.equal((html.match(/data-target-request/g) || []).length, 4);
+  assert.equal((html.match(/data-target-settings/g) || []).length, 4);
+  assert.equal((html.match(/data-target-verify/g) || []).length, 4);
+  assert.equal(
+    AUTOMATION_TARGETS.musicPlayback.descFr,
+    'La vérification interroge l’état de lecture de Deezer et Apple Music, uniquement si l’application est déjà ouverte.',
+  );
+  assert.match(html, /La vérification interroge l’état de lecture de Deezer et Apple Music, uniquement si l’application est déjà ouverte\./);
   assert.match(html, /<summary class="inst-label">Instructions macOS<\/summary>/);
   assert.match(PERMISSIONS_META.automation.instructionsFr, /Réglages Système → Confidentialité et sécurité → Automatisation/);
   for (const id of ['chrome', 'brave', 'edge', 'vivaldi', 'opera', 'safari']) {
@@ -178,6 +187,74 @@ test('Section 13 exposes per-target request, settings, verification, and macOS i
   }
   assert.equal(AUTOMATION_TARGETS.chrome.targetApp, 'Google Chrome');
   assert.equal(AUTOMATION_TARGETS.safari.targetApp, 'Safari');
+});
+
+test('the combined Deezer/Apple Music check queries only already running apps and never launches one', async () => {
+  const calls = [];
+  const nothingRunning = await requestAutomationTarget('musicPlayback', {
+    exec: (command, args, _opts, cb) => { calls.push([command, args]); cb(new Error('no such process')); },
+    platform: 'darwin',
+  });
+  assert.equal(nothingRunning.status, 'unknown');
+  assert.equal(nothingRunning.requestSent, false);
+  assert.match(nothingRunning.error, /déjà ouvertes/);
+  assert.equal(calls.every(([command]) => command === 'pgrep'), true, 'no Apple Event is sent to a closed app');
+
+  // Deezer alone is open: only Deezer is addressed.
+  const opened = [];
+  const deezerOnly = await requestAutomationTarget('musicPlayback', {
+    exec: (command, args, _opts, cb) => {
+      opened.push([command, args]);
+      if (command === 'pgrep' && args[1] === 'Deezer') return cb(null, '42');
+      if (command === 'pgrep') return cb(new Error('no such process'));
+      return cb(null, 'playing');
+    },
+    platform: 'darwin',
+  });
+  assert.equal(deezerOnly.status, 'granted');
+  assert.equal(deezerOnly.granted, true);
+  assert.equal(deezerOnly.targetApp, 'Deezer');
+  // The standard event asks macOS, then the playback query says what can be read.
+  const deezerEvents = opened.filter(([command]) => command === 'osascript').map(([, args]) => args[1]);
+  assert.deepEqual(deezerEvents.map((script) => (/get name$/u.test(script) ? 'name' : 'state')), ['name', 'state']);
+
+  // A failing Deezer event raises the System Events dialog that was missing.
+  const fallback = [];
+  const blocked = await requestAutomationTarget('musicPlayback', {
+    exec: (command, args, _opts, cb) => {
+      fallback.push([command, args]);
+      if (command === 'pgrep' && args[1] === 'Deezer') return cb(null, '42');
+      if (command === 'pgrep') return cb(new Error('no such process'));
+      if (/System Events/.test(args[1])) return cb(null, 'Finder');
+      return cb(new Error('execution error: Application isn’t running. (-600)'));
+    },
+    platform: 'darwin',
+  });
+  assert.equal(blocked.status, 'unknown');
+  assert.equal(blocked.requestSent, true);
+  assert.equal(blocked.systemEvents.status, 'granted');
+  assert.match(fallback.find(([, args]) => /System Events/.test(args[1]))[1][1], /tell application "System Events"/);
+});
+
+test('a Deezer that answers Apple Events without a playback dictionary still reports the permission granted', async () => {
+  const scripts = [];
+  const result = await requestAutomationTarget('deezer', {
+    exec: (command, args, _opts, cb) => {
+      if (command === 'pgrep') return cb(null, '42');
+      scripts.push(args[1]);
+      if (/to get name$/u.test(args[1])) return cb(null, 'Deezer');
+      // Deezer 8 is an Electron app: it has no `player state` command at all.
+      return cb(new Error('execution error: Deezer got an error: Can’t get player state. (-1728)'));
+    },
+    platform: 'darwin',
+  });
+  assert.equal(result.status, 'granted');
+  assert.equal(result.granted, true);
+  assert.equal(result.requestSent, true);
+  assert.equal(result.playbackReadable, false);
+  assert.match(result.note, /ne répond pas à la requête de lecture/u);
+  assert.match(result.note, /aucun dictionnaire AppleScript/u, 'the granted switch is explained, not left as a mystery');
+  assert.deepEqual(scripts.map((script) => (/get name$/u.test(script) ? 'name' : 'state')), ['name', 'state']);
 });
 
 test('browser automation probes only a running allowlisted browser and reads its window count', async () => {
@@ -324,7 +401,7 @@ test('permissions IPC rejects renderer callers outside its dedicated window', as
   const state = await handlers.get('macPermissions:getStatus')(authorized);
   assert.equal(state.isMac, true);
   assert.equal(state.permissions.automation.status, 'unknown');
-  assert.equal(state.automationTargets.length, 9);
+  assert.equal(state.automationTargets.length, 10);
   assert.equal(state.automationTargets[0].status, 'unknown');
   assert.equal(state.automationTargets.find((target) => target.targetId === 'chrome').browser, true);
   assert.equal(await handlers.get('macPermissions:openSettings')(authorized, 'arbitrary'), false);

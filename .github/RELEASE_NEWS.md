@@ -1,15 +1,9 @@
-### Translation System, Testing & Coverage
-- Added comprehensive translation tests covering HTML, Markdown, RTF, PDF, and other document formats.
-- Extended chat tests to cover translation requests for files and web pages.
-- Added batch translation tests to verify segment ordering and progress reporting.
-- Updated existing tests to reflect changes in translation request handling and validate additional translation scenarios.
+### 🎵 Update the Capri Music Player
 
-### macOS Permissions & Browser Automation
-- Enhanced macOS permissions tests to cover browser automation, target verification, and authorized browser handling.
-- Extended permission tests to validate new automation targets and ensure proper request handling.
-- Added configuration tests to verify the default value of `macAutomationGranted`.
-- Improved browser target and permission handling in the macOS environment.
+Enhance browser media control, macOS permissions, and music playback functionality.
 
-### Document Translation & Previews
-- Added tests to ensure local documents are translated into self-contained previews without modifying the original files.
-- Improved validation of HTML, Markdown, and document translation workflows.
+- **Browser Media Control:** Added comprehensive tests to verify that only supported music websites are recognized as media sessions and that playback controls work as expected.
+- **macOS Permissions:** Expanded permission tests to validate automation requests, playback permissions, and error handling across supported music applications.
+- **Apple Music Integration:** Added tests for the macOS Apple Music adapter to ensure accurate reporting of the currently playing track and proper handling of closed applications.
+- **Music Library Renderer:** Introduced tests covering playback functionality, UI interactions, and state management for bundled audio tracks.
+- **Player UI and Preferences:** Added tests to ensure the music player maintains a fixed size, supports minimizing, and correctly applies user playback preferences.

@@ -23,6 +23,16 @@ flag, containing a catalog ID and generated request token; the player accepts on
 reports success after the audio element's `play()` promise resolves. Audio files are local packaged
 assets; the command does not fetch a track from a remote service. This source review does not
 constitute runtime playback validation on each operating system.
+
+Browser-tab music reading was reviewed at source level. `browser-media.js` only looks at running
+Safari, Chrome, Edge, Brave and Vivaldi, and only keeps tabs whose address is an allowlisted music
+host; every AppleScript payload (tab listing, Media Session probe, play/pause/seek) is a constant
+defined in that module, and no renderer-supplied text is interpolated into it. Reading requires the
+macOS Automation permission, and control additionally requires the browser's **Allow JavaScript from
+Apple Events** setting; a tab that refuses the probe is surfaced read-only with the reason instead
+of being driven. No page content, history or unrelated tabs are collected, and the mini-player no
+longer hosts remote pages. This is a source review, not a runtime verification against a live music
+tab.
 The current automated renderer test uses a controlled `audio.play()` implementation to verify the
 catalog-to-audio-to-IPC acknowledgement sequence, while `ffmpeg` successfully decoded every bundled
 MP3 locally. Neither check confirms that a physical audio output device played sound, and no

@@ -113,6 +113,88 @@ test('a failed renderer playback acknowledgement is never reported as success', 
   assert.deepEqual(await playback, { ok: false, error: 'Lecture impossible : NotSupportedError' });
 });
 
+test('the player opens big, stores likes and loop, docks inside the work area, minimizes and resizes', async () => {
+  const handlers = new Map();
+  const ipcMain = { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn) };
+  const created = [];
+  class FakeWindow extends EventEmitter {
+    constructor(options) {
+      super();
+      this.options = options; this.dead = false; this.minimized = false;
+      this.bounds = { x: 100, y: 200, width: options.width, height: options.height };
+      this.webContents = { id: 3, mainFrame: {}, send() {}, on() {}, once() {} };
+      created.push(this);
+    }
+    isDestroyed() { return this.dead; }
+    removeMenu() {}
+    loadURL() {}
+    show() {}
+    focus() {}
+    minimize() { this.minimized = true; }
+    getBounds() { return { ...this.bounds }; }
+    setBounds(next) { this.bounds = { ...next }; }
+    close() { this.dead = true; this.emit('closed'); }
+  }
+  let prefs = { loop: false, liked: ['local:this-fffire'] };
+  const player = createMusicPlayer({
+    BrowserWindow: FakeWindow, ipcMain, preload: '', protocolUrl: 'capri://music', playTrack: () => {}, media: async () => ({ ok: true }), listMedia: async () => [],
+    getPreferences: () => prefs,
+    setPreferences: (patch) => { prefs = { ...prefs, ...patch }; },
+    screen: {
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }),
+    },
+  });
+  player.show();
+  const window = created[0];
+  assert.equal(window.options.resizable, false, 'the card has exactly one size');
+  assert.equal(window.options.minimizable, true, 'the window button may put it in the Dock');
+  assert.equal(window.options.width, 600);
+  assert.equal(window.options.height, 400);
+  const owner = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+
+  assert.deepEqual(handlers.get('music-player:prefs')(owner), { ok: true, loop: false, liked: ['local:this-fffire'] });
+  assert.deepEqual(handlers.get('music-player:prefs')({ sender: {} }), { ok: false, error: 'Accès refusé.' });
+  const toggled = handlers.get('music-player:setPref')(owner, { loop: true, liked: ['local:this-fffire', 'spotify:song:artist'] });
+  assert.equal(toggled.ok, true);
+  assert.equal(toggled.loop, true);
+  assert.deepEqual(prefs.liked, ['local:this-fffire', 'spotify:song:artist']);
+  assert.equal(handlers.get('music-player:setPref')(owner, { arbitrary: true }).ok, false);
+
+  const docked = handlers.get('music-player:dock')(owner);
+  assert.equal(docked.ok, true);
+  assert.equal(docked.bounds.x, 420);
+  assert.equal(docked.bounds.y, 25 + 875 - 400 - 24);
+
+  // Grabbing the card moves the window, which always keeps a visible part on the screen.
+  const moved = handlers.get('music-player:move')(owner, { x: 120, y: 90 });
+  assert.equal(moved.ok, true);
+  assert.deepEqual({ x: moved.bounds.x, y: moved.bounds.y }, { x: 120, y: 90 });
+  assert.deepEqual({ width: moved.bounds.width, height: moved.bounds.height }, { width: 600, height: 400 });
+  assert.deepEqual(handlers.get('music-player:move')({ sender: {} }), { ok: false, error: 'Accès refusé.' });
+  assert.deepEqual(handlers.get('music-player:move')(owner, { x: 'left' }), { ok: false, error: 'Position invalide.' });
+
+  // The window button really minimizes the card; another WebContents cannot ask for it.
+  assert.deepEqual(handlers.get('music-player:minimize')({ sender: {} }), { ok: false, error: 'Accès refusé.' });
+  assert.deepEqual(handlers.get('music-player:minimize')(owner), { ok: true });
+  assert.equal(window.minimized, true);
+
+  // There is no resize request at all: the window has one size, and nothing can change it.
+  assert.equal(handlers.has('music-player:resize'), false);
+
+  // Reopening gives the same card: no size is stored, because none can change.
+  player.close();
+  const reopened = createMusicPlayer({
+    BrowserWindow: FakeWindow, ipcMain, preload: '', protocolUrl: 'capri://music', playTrack: () => {}, media: async () => ({ ok: true }), listMedia: async () => [],
+  });
+  reopened.show();
+  assert.deepEqual(
+    { width: created.at(-1).options.width, height: created.at(-1).options.height },
+    { width: 600, height: 400 },
+  );
+  assert.equal(created.at(-1).options.resizable, false);
+});
+
 test('an active music mode is included in the player catalog and can receive a real play acknowledgement', async () => {
   const handlers = new Map();
   const ipcMain = { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn) };

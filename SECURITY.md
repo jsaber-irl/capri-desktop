@@ -85,6 +85,17 @@ Main dispatches only the allowlisted ID and an internal request token to the pla
 documented user-gesture execution flag so Chromium can permit audible playback. No renderer-supplied
 path or URL is accepted for these tracks.
 
+Web players are read from the user's own browser, not through a Capri-hosted page. On macOS,
+`browser-media.js` asks Safari, Chrome, Edge, Brave and Vivaldi (AppleScript, macOS Automation
+permission) for their tab titles and addresses, keeps only allowlisted music hosts (YouTube Music
+and YouTube watch pages, Spotify, Deezer, SoundCloud, Apple Music, TIDAL), and runs a short fixed
+probe in that tab to read its Media Session metadata and media element. Every AppleScript payload —
+tab listing, probe and play/pause/seek — is a constant defined in Main; no renderer input, address
+or arbitrary script reaches the browser. Executing script in a tab requires the browser's own
+**Allow JavaScript from Apple Events** setting; without it the tab is listed read-only with the
+reason and is never driven. No page content, history or other tabs are collected, and Capri no
+longer loads remote music pages in its own windows.
+
 When a user asks a recognized factual question, Capri sends that query to the fixed HTTPS Wikipedia
 Action API for the configured French, English, or Russian language and returns its plaintext
 summary with an article link. The sender is checked at the Main IPC boundary; the Renderer cannot

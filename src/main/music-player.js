@@ -4,7 +4,30 @@ const { DEV, devLog } = require('./logger');
 const { randomUUID } = require('node:crypto');
 const tracks = require('../renderer/music-library.js');
 
-function createMusicPlayer({ BrowserWindow, ipcMain, preload, protocolUrl, lang = () => 'fr', playTrack, media, listMedia, getLibrary = () => [], tabAction = async () => ({ ok: false, error: 'Action indisponible.' }) }) {
+// The card has exactly one readable layout, and the window never resizes: the renderer lays it
+// out inside these bounds and Capri sits above it, so her legs stay in front of the card.
+const WINDOW_SIZE = Object.freeze({ width: 600, height: 400 });
+const DOCK_MARGIN = 24;
+
+function createMusicPlayer({
+  BrowserWindow,
+  ipcMain,
+  preload,
+  protocolUrl,
+  lang = () => 'fr',
+  playTrack,
+  media,
+  listMedia,
+  getLibrary = () => [],
+  tabAction = async () => ({ ok: false, error: 'Action indisponible.' }),
+  screen = null,
+  getPreferences = () => ({ loop: false, liked: [] }),
+  setPreferences = () => {},
+  onOpen = () => {},
+  onClose = () => {},
+  onMinimize = () => {},
+  onRestore = () => {},
+}) {
   let win = null;
   const pendingLocal = new Map();
   let rendererReady = false;
@@ -14,32 +37,73 @@ function createMusicPlayer({ BrowserWindow, ipcMain, preload, protocolUrl, lang 
       && event.sender === win.webContents
       && (!event.senderFrame || event.senderFrame === win.webContents.mainFrame)
   );
+
+  // Bottom of the screen, inside the work area: the Dock, the taskbar and the menu bar are
+  // never covered, and the whole window stays visible.
+  const dockToBottom = () => {
+    if (!win || win.isDestroyed()) return { ok: false, error: 'La fenêtre du lecteur est indisponible.' };
+    if (!screen) return { ok: false, error: 'Les écrans de ce système ne sont pas accessibles.' };
+    try {
+      const bounds = win.getBounds();
+      const centre = { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) };
+      const display = screen.getDisplayNearestPoint(centre) || screen.getPrimaryDisplay();
+      const area = display.workArea;
+      const width = Math.min(bounds.width, area.width);
+      const height = Math.min(bounds.height, area.height);
+      const x = Math.round(area.x + Math.max(0, (area.width - width) / 2));
+      const y = Math.round(area.y + Math.max(0, area.height - height - DOCK_MARGIN));
+      win.setBounds({ x, y, width, height });
+      return { ok: true, bounds: win.getBounds() };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'Le positionnement a échoué.' };
+    }
+  };
+
   const show = () => {
-    if (win && !win.isDestroyed()) { win.show(); win.focus(); return; }
+    if (win && !win.isDestroyed()) { win.show(); win.focus(); return win; }
     win = new BrowserWindow({
-      width: 470,
-      height: 265,
-      minWidth: 400,
-      minHeight: 235,
+      ...WINDOW_SIZE,
       frame: false,
-      resizable: true,
+      // One size, for good: the card is laid out for exactly these bounds, and a transparent
+      // window is not resized by macOS anyway.
+      resizable: false,
+      maximizable: false,
+      minimizable: true,
+      fullscreenable: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      hasShadow: false,
+      roundedCorners: false,
       show: false,
       title: 'Capri // Music',
-      backgroundColor: '#0c0d12',
       autoHideMenuBar: true,
       webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
     rendererReady = false;
     devLog(`[music-player:close] main: fenêtre créée id=${win.id}`);
     win.removeMenu?.();
+    // The autonomous Capri steps aside: the player carries her own listening animation.
+    try { onOpen(); } catch (error) { console.error('[music-player] open hook failed:', error?.message || error); }
     win.once('ready-to-show', () => {
       devLog('[music-player:close] main: fenêtre prête à afficher');
+      // The card belongs at the bottom of the screen: it places itself there on opening.
+      dockToBottom();
       win?.show();
+    });
+    // Tucked into the Dock, she comes back on the desktop; brought forward, she steps aside.
+    win.on('minimize', () => {
+      try { onMinimize(); } catch (error) { console.error('[music-player] minimize hook failed:', error?.message || error); }
+    });
+    win.on('restore', () => {
+      try { onRestore(); } catch (error) { console.error('[music-player] restore hook failed:', error?.message || error); }
     });
     win.on('closed', () => {
       devLog('[music-player:close] main: événement closed reçu');
       win = null;
+      rendererReady = false;
       for (const requestId of pendingLocal.keys()) finishLocal(requestId, { ok: false, error: 'Le mini-lecteur s’est fermé avant la lecture.' });
+      // Coming back is tied to the window really closing: losing focus never calls this.
+      try { onClose(); } catch (error) { console.error('[music-player] close hook failed:', error?.message || error); }
     });
     win.on('close', (event) => {
       devLog('[music-player:close] main: événement close reçu', {
@@ -62,6 +126,7 @@ function createMusicPlayer({ BrowserWindow, ipcMain, preload, protocolUrl, lang 
       }
     });
     win.loadURL(protocolUrl);
+    return win;
   };
   const finishLocal = (requestId, result) => {
     const pending = pendingLocal.get(requestId);
@@ -142,6 +207,88 @@ function createMusicPlayer({ BrowserWindow, ipcMain, preload, protocolUrl, lang 
   ipcMain.handle('music-player:media', (event, action) => owns(event) ? media({ action }) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('music-player:sessions', (event) => owns(event) ? listMedia() : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('music-player:tab', (event, request) => owns(event) ? tabAction(request) : { ok: false, error: 'Accès refusé.' });
+  // Loop and favourites belong to the user, so they live in the persisted configuration
+  // rather than in the player document (which is recreated with the window).
+  ipcMain.handle('music-player:prefs', (event) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    try {
+      const prefs = getPreferences() || {};
+      return {
+        ok: true,
+        loop: prefs.loop === true,
+        liked: Array.isArray(prefs.liked) ? prefs.liked.filter((key) => typeof key === 'string').slice(0, 500) : [],
+      };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'Préférences indisponibles.' };
+    }
+  });
+  ipcMain.handle('music-player:setPref', (event, patch = {}) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    const next = {};
+    if (typeof patch.loop === 'boolean') next.loop = patch.loop;
+    if (Array.isArray(patch.liked)) {
+      next.liked = patch.liked
+        .filter((key) => typeof key === 'string' && key.length > 0 && key.length <= 200)
+        .slice(0, 500);
+    }
+    if (!Object.keys(next).length) return { ok: false, error: 'Préférence inconnue.' };
+    try {
+      setPreferences(next);
+      const prefs = getPreferences() || {};
+      return {
+        ok: true,
+        loop: prefs.loop === true,
+        liked: Array.isArray(prefs.liked) ? prefs.liked.filter((key) => typeof key === 'string') : [],
+      };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'La préférence n’a pas pu être enregistrée.' };
+    }
+  });
+  ipcMain.handle('music-player:seek', (event, request = {}) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    const position = Number(request?.position);
+    if (!Number.isFinite(position) || position < 0) return { ok: false, status: 'invalid_value', error: 'Position de lecture invalide.' };
+    const service = typeof request?.service === 'string' ? request.service : null;
+    return media({ action: 'seek', position, service });
+  });
+  ipcMain.handle('music-player:repeat', (event, on) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    return media({ action: 'repeat', position: on === true });
+  });
+  ipcMain.handle('music-player:minimize', (event) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    if (!win || win.isDestroyed()) return { ok: false, error: 'La fenêtre du lecteur est indisponible.' };
+    try {
+      win.minimize();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'Le lecteur n’a pas pu être réduit dans le Dock.' };
+    }
+  });
+  ipcMain.handle('music-player:move', (event, request = {}) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    if (!win || win.isDestroyed()) return { ok: false, error: 'La fenêtre du lecteur est indisponible.' };
+    const x = Math.round(Number(request?.x));
+    const y = Math.round(Number(request?.y));
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, error: 'Position invalide.' };
+    try {
+      const bounds = win.getBounds();
+      const area = screen
+        ? (screen.getDisplayNearestPoint({ x, y }) || screen.getPrimaryDisplay())?.workArea || null
+        : null;
+      // A grabbed card always keeps a visible part on the screen, like any other window.
+      const nextX = area ? Math.min(Math.max(area.x - bounds.width + 140, x), area.x + area.width - 140) : x;
+      const nextY = area ? Math.min(Math.max(area.y, y), area.y + area.height - 48) : y;
+      win.setBounds({ x: nextX, y: nextY, width: bounds.width, height: bounds.height });
+      return { ok: true, bounds: win.getBounds() };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'Le déplacement a échoué.' };
+    }
+  });
+  ipcMain.handle('music-player:dock', (event) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    return dockToBottom();
+  });
   ipcMain.on('music-player:close-debug', (event, marker) => {
     if (win && !win.isDestroyed() && event.sender === win.webContents) {
       devLog(`[music-player:close] main: diagnostic reçu ${String(marker).slice(0, 80)}`);
@@ -166,7 +313,15 @@ function createMusicPlayer({ BrowserWindow, ipcMain, preload, protocolUrl, lang 
   const refreshLibrary = () => {
     if (win && !win.isDestroyed()) win.webContents.send('music-player:library-changed');
   };
-  return { show, playLocal, refreshLibrary, close: () => win?.close(), isOpen: () => Boolean(win && !win.isDestroyed()) };
+  return {
+    show,
+    playLocal,
+    refreshLibrary,
+    dock: dockToBottom,
+    windowSize: { ...WINDOW_SIZE },
+    close: () => win?.close(),
+    isOpen: () => Boolean(win && !win.isDestroyed()),
+  };
 }
 
-module.exports = { createMusicPlayer };
+module.exports = { createMusicPlayer, WINDOW_SIZE, DOCK_MARGIN };

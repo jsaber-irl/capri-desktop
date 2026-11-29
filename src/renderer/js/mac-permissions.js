@@ -242,7 +242,9 @@
         renderAutomationTarget(response);
       }
       if (result) {
-        if (response.status === 'granted') result.textContent = t('automationGranted', response.targetApp || targetId);
+        // A granted permission the app cannot use (Deezer has no playback script) says so
+        // instead of promising a reading Capri cannot make.
+        if (response.status === 'granted') result.textContent = response.note || t('automationGranted', response.targetApp || targetId);
         else if (response.status === 'denied') result.textContent = t('automationDenied');
         else if (response.requestSent) result.textContent = t('automationUnknownResult');
         else result.textContent = response.message || response.error || t('automationNotSent');

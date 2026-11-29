@@ -6,47 +6,303 @@
 if (window.__capriMusicPlayerInitialized) return;
 window.__capriMusicPlayerInitialized = true;
 
+const DEFAULT_ART = '../../assets/capri/capri-face.png';
 const bundledLibrary = Array.isArray(window.CapriMusicLibrary) ? window.CapriMusicLibrary : [];
-let library = [];
-let songs = [];
-let availableSongs = [];
 const host = window.host;
 const devLog = (...args) => { if (host?.isDev) console.log(...args); };
-const track = document.getElementById('track');
-const localTrackGroup = document.getElementById('local-tracks');
-const modeTrackGroup = document.getElementById('mode-tracks');
-const detectedTrackGroup = document.getElementById('detected-tracks');
-const service = document.getElementById('service');
-const title = document.getElementById('title');
-const artist = document.getElementById('artist');
-const art = document.querySelector('.player__art');
-const progress = document.getElementById('progress');
-const current = document.getElementById('current');
-const duration = document.getElementById('duration');
-const playbackState = document.getElementById('playback-state');
-const mediaTabs = document.getElementById('media-tabs');
-const audio = document.getElementById('library-audio');
+
+const el = (id) => document.getElementById(id);
+const stage = el('stage');
+const title = el('title');
+const artist = el('artist');
+const art = el('art');
+const rail = el('progress');
+const currentLabel = el('current');
+const durationLabel = el('duration');
+const notice = el('notice');
+const audio = el('library-audio');
+const sourcesPanel = el('sources');
+const capriSources = el('sources-capri');
+const externalSources = el('sources-external');
+const toggleButton = el('toggle');
+const heartButton = el('heart');
+const loopButton = el('loop');
+const libraryButton = el('library');
+
 audio.referrerPolicy = 'no-referrer';
+
+let library = [];
+let songs = [];
 let index = 0;
 let playing = false;
 let localPlayback = false;
 let localTrackActive = false;
 let activeSession = null;
+let currentLocal = null;
 let progressTimer = 0;
 let playbackRequest = 0;
-const DEFAULT_ART = '../../assets/capri/capri-face.png';
+let loop = false;
+let liked = new Set();
+let dragging = false;
+let sourcesOpen = false;
+let noticeTimer = 0;
 
-function installLibrary(items) {
-  const validSource = (src) => typeof src === 'string' && (
+/* ------------------------------------------------------------------ helpers */
+
+function notify(message, ms = 3400) {
+  if (!notice) return;
+  notice.textContent = String(message || '');
+  notice.classList.toggle('is-visible', Boolean(message));
+  clearTimeout(noticeTimer);
+  if (message) noticeTimer = setTimeout(() => notice.classList.remove('is-visible'), ms);
+}
+
+function time(seconds) {
+  if (seconds == null || !Number.isFinite(Number(seconds))) return '--:--';
+  const total = Math.max(0, Math.round(Number(seconds)));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function setArt(source) {
+  const next = source || DEFAULT_ART;
+  if (art.getAttribute('src') === next) return;
+  art.setAttribute('src', next);
+}
+art.addEventListener('error', () => {
+  if (art.getAttribute('src') !== DEFAULT_ART) art.setAttribute('src', DEFAULT_ART);
+});
+
+function validSource(src) {
+  return typeof src === 'string' && (
     /^capri:\/\/app\/assets\/songs\/[^/]+\.mp3$/iu.test(src)
     || /^capri:\/\/music\/[a-z0-9-]{1,48}__[a-z0-9-]{1,48}$/iu.test(src)
     || /^https:\/\//iu.test(src)
   );
+}
+
+function isLocalPlayback() {
+  const source = audio.currentSrc || audio.src;
+  return localPlayback || Boolean(source && library.some((song) => song.src === source));
+}
+
+function durationSeconds() {
+  if (currentLocal && isLocalPlayback() && Number.isFinite(audio.duration) && audio.duration > 0) return audio.duration;
+  if (activeSession && Number.isFinite(Number(activeSession.duration)) && Number(activeSession.duration) > 0) return Number(activeSession.duration);
+  return null;
+}
+
+function positionSeconds() {
+  if (currentLocal && isLocalPlayback() && Number.isFinite(audio.currentTime)) return audio.currentTime;
+  if (activeSession && Number.isFinite(Number(activeSession.position))) return Number(activeSession.position);
+  return null;
+}
+
+function canSeek() {
+  if (currentLocal && isLocalPlayback()) return durationSeconds() !== null;
+  return Boolean(activeSession?.canSeek && durationSeconds() !== null);
+}
+
+/* --------------------------------------------------------- favourite track */
+
+function likeKey() {
+  if (currentLocal) return `local:${currentLocal.id}`;
+  if (activeSession) {
+    const parts = [activeSession.service, activeSession.title, activeSession.artist].filter(Boolean).join(':');
+    return parts ? parts.toLowerCase().slice(0, 200) : '';
+  }
+  return '';
+}
+
+async function persistPrefs(patch) {
+  const result = await host?.musicPlayerSetPref?.(patch);
+  if (!result?.ok) {
+    notify(result?.error || 'La préférence n’a pas pu être enregistrée.');
+    return false;
+  }
+  if (typeof result.loop === 'boolean') loop = result.loop;
+  if (Array.isArray(result.liked)) liked = new Set(result.liked);
+  return true;
+}
+
+// A like is Capri's own list, so it is only offered for the sounds Capri plays itself: neither
+// the system applications nor the web players expose a favourite Capri could honour.
+function canLike() {
+  return Boolean(currentLocal) && isLocalPlayback();
+}
+
+function renderHeart() {
+  const allowed = canLike();
+  const key = allowed ? likeKey() : '';
+  const on = Boolean(key && liked.has(key));
+  heartButton.classList.toggle('is-liked', on);
+  heartButton.setAttribute('aria-pressed', String(on));
+  heartButton.disabled = !key;
+  heartButton.title = allowed
+    ? (on ? 'Retirer des sons aimés' : 'Aimer ce son')
+    : 'Ce lecteur ne permet pas d’aimer le son depuis Capri';
+  heartButton.setAttribute('aria-label', heartButton.title);
+}
+
+/* ----------------------------------------------------------------- progress */
+
+function setProgress(position, total) {
+  const hasTotal = Number.isFinite(total) && total > 0;
+  const ratio = hasTotal && Number.isFinite(position) ? Math.min(1, Math.max(0, position / total)) : 0;
+  document.documentElement.style.setProperty('--progress', `${(ratio * 100).toFixed(2)}%`);
+  rail.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+  rail.setAttribute('aria-valuemax', hasTotal ? String(Math.round(total)) : '100');
+  currentLabel.textContent = hasTotal ? time(position) : '--:--';
+  durationLabel.textContent = hasTotal ? time(total) : '--:--';
+}
+
+function renderProgress() {
+  if (dragging) return;
+  const total = durationSeconds();
+  const position = positionSeconds();
+  setProgress(position, total);
+  rail.classList.toggle('is-readonly', !canSeek());
+  rail.setAttribute('tabindex', canSeek() ? '0' : '-1');
+  rail.setAttribute('aria-disabled', String(!canSeek()));
+}
+
+function ratioFromEvent(event) {
+  const rect = rail.getBoundingClientRect();
+  if (!rect.width) return 0;
+  return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+}
+
+function previewRatio(ratio) {
+  const total = durationSeconds();
+  if (!total) return;
+  setProgress(ratio * total, total);
+}
+
+async function commitSeek(ratio) {
+  const total = durationSeconds();
+  if (!total) {
+    notify('La durée de ce son n’est pas encore connue.');
+    return;
+  }
+  const target = Math.min(total, Math.max(0, ratio * total));
+  if (currentLocal && isLocalPlayback()) {
+    try {
+      audio.currentTime = target;
+      setProgress(target, total);
+    } catch (error) {
+      notify(`Déplacement impossible : ${error?.message || 'média non chargé'}`);
+    }
+    return;
+  }
+  if (!activeSession?.canSeek) {
+    notify('Ce lecteur ne permet pas de déplacer la lecture depuis Capri.');
+    return;
+  }
+  setProgress(target, total);
+  const result = await host?.musicPlayerSeek?.({ position: target, service: activeSession.service });
+  if (!result?.ok) {
+    notify(result?.error || 'Le déplacement a été refusé par le lecteur.');
+    renderProgress();
+    return;
+  }
+  activeSession.position = target;
+  notify(`Position envoyée à ${activeSession.app || activeSession.service}.`, 1800);
+}
+
+rail.addEventListener('pointerdown', (event) => {
+  if (!canSeek()) return;
+  dragging = true;
+  rail.classList.add('is-dragging');
+  try { rail.setPointerCapture(event.pointerId); } catch { /* capture is best effort */ }
+  previewRatio(ratioFromEvent(event));
+});
+rail.addEventListener('pointermove', (event) => {
+  if (!dragging) return;
+  previewRatio(ratioFromEvent(event));
+});
+const endDrag = async (event) => {
+  if (!dragging) return;
+  dragging = false;
+  rail.classList.remove('is-dragging');
+  await commitSeek(ratioFromEvent(event));
+};
+rail.addEventListener('pointerup', endDrag);
+rail.addEventListener('pointercancel', () => { dragging = false; rail.classList.remove('is-dragging'); renderProgress(); });
+rail.addEventListener('keydown', async (event) => {
+  if (!canSeek()) return;
+  const total = durationSeconds();
+  if (!total) return;
+  const position = positionSeconds() || 0;
+  let next = null;
+  if (event.key === 'ArrowRight') next = Math.min(total, position + 5);
+  else if (event.key === 'ArrowLeft') next = Math.max(0, position - 5);
+  else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = total;
+  if (next === null) return;
+  event.preventDefault();
+  await commitSeek(next / total);
+});
+
+/* ------------------------------------------------------------------ render */
+
+function render() {
+  const hasPlayable = Boolean(currentLocal) || Boolean(activeSession);
+  // A tab whose page cannot be read is displayed, but never driven: the buttons stay disabled
+  // instead of sending a command the browser would refuse.
+  const controllable = !activeSession || activeSession.canControl !== false;
+  toggleButton.textContent = playing ? '❚❚' : '▶';
+  toggleButton.setAttribute('aria-label', playing ? 'Pause' : 'Lecture');
+  toggleButton.title = controllable
+    ? (playing ? 'Pause' : 'Lecture')
+    : (activeSession?.note || 'Ce lecteur ne peut pas être contrôlé depuis Capri');
+  toggleButton.disabled = !hasPlayable || !controllable;
+  el('previous').disabled = !controllable || (!hasPlayable && songs.length === 0);
+  el('next').disabled = !controllable || (!hasPlayable && songs.length === 0);
+  loopButton.classList.toggle('is-on', loop);
+  loopButton.setAttribute('aria-pressed', String(loop));
+  // Repeat is only offered where the reader really exposes it; a local track always can.
+  const externalOnly = Boolean(activeSession && !isLocalPlayback());
+  const repeatAllowed = !externalOnly || activeSession.canRepeat === true;
+  loopButton.disabled = !repeatAllowed;
+  loopButton.title = repeatAllowed
+    ? 'Lecture en boucle'
+    : `${activeSession.app || 'Ce lecteur'} ne permet pas la lecture en boucle depuis Capri`;
+  loopButton.setAttribute('aria-label', loopButton.title);
+  stage.classList.toggle('is-playing', playing);
+  renderHeart();
+  renderProgress();
+}
+
+function renderSession(session) {
+  if (isLocalPlayback() && session) return;
+  activeSession = session || null;
+  if (!session) {
+    playing = false;
+    if (!isLocalPlayback()) { currentLocal = null; localTrackActive = false; }
+    title.textContent = 'Aucune session média active';
+    artist.textContent = 'Sons intégrés · lecteurs du système';
+    setArt(DEFAULT_ART);
+    setProgress(null, null);
+    render();
+    return;
+  }
+  title.textContent = session.title || 'Titre indisponible';
+  const details = [session.artist, session.album, session.playlist].filter(Boolean).join(' · ');
+  artist.textContent = details || session.app || 'Informations de l’artiste indisponibles';
+  if (session.artwork) setArt(session.artwork);
+  else setArt(DEFAULT_ART);
+  playing = session.status === 'playing' || session.playing === true;
+  setProgress(session.position, session.duration);
+  render();
+}
+
+/* ----------------------------------------------------------------- library */
+
+function installLibrary(items) {
   const safeItems = Array.isArray(items) ? items.filter((song) => song
     && typeof song.id === 'string' && typeof song.title === 'string'
     && validSource(song.src)) : [];
   if (!safeItems.length) return false;
-  const previousSelection = track.value;
+  const previousId = currentLocal?.id || '';
   const currentSource = audio.currentSrc || audio.src;
   if (currentSource && library.some((song) => song.src === currentSource)
     && !safeItems.some((song) => song.src === currentSource)) {
@@ -57,35 +313,23 @@ function installLibrary(items) {
     playing = false;
     localPlayback = false;
     localTrackActive = false;
+    currentLocal = null;
   }
   library = safeItems;
   songs = library.map((song) => `local:${song.id}`);
-  availableSongs = [...songs, ...[...(detectedTrackGroup?.options || [])].map((option) => option.value)];
-  localTrackGroup?.replaceChildren();
-  modeTrackGroup?.replaceChildren();
-  for (const song of library) {
-    const option = document.createElement('option');
-    option.value = `local:${song.id}`;
-    option.textContent = song.title;
-    if (song.mode) {
-      option.label = `${song.title} — ${song.mode}`;
-      modeTrackGroup?.append(option);
-    } else localTrackGroup?.append(option);
-  }
-  if (availableSongs.includes(previousSelection)) {
-    track.value = previousSelection;
-    index = availableSongs.indexOf(previousSelection);
-  } else {
-    index = 0;
-    track.value = songs[0] || '';
-  }
+  const kept = library.find((song) => song.id === previousId);
+  // A track that disappeared from the catalog stops being the displayed one.
+  if (!kept && !isLocalPlayback()) currentLocal = null;
+  else if (kept) currentLocal = kept;
+  if (kept && isLocalPlayback()) index = Math.max(0, songs.indexOf(`local:${kept.id}`));
+  else index = Math.min(index, Math.max(0, songs.length - 1));
+  renderSources();
   devLog(`[music-player] catalogue local chargé (${songs.length} titres)`);
   return true;
 }
-installLibrary(bundledLibrary);
 
 async function initializeLibrary() {
-  devLog('[music-player] initialisation du catalogue', { bundled: bundledLibrary.length, hostAvailable: Boolean(host), groupAvailable: Boolean(localTrackGroup) });
+  devLog('[music-player] initialisation du catalogue', { bundled: bundledLibrary.length, hostAvailable: Boolean(host) });
   const catalogResult = await host?.musicPlayerLibrary?.();
   devLog('[music-player] résultat du catalogue Main', { ok: catalogResult?.ok, count: catalogResult?.tracks?.length, error: catalogResult?.error });
   if (catalogResult?.ok) installLibrary(catalogResult.tracks);
@@ -97,224 +341,383 @@ async function initializeLibrary() {
   }
 }
 
-function addTrack(song) {
-  const value = `session:${song}`;
-  if (availableSongs.includes(value)) return;
-  availableSongs.push(value);
-  const option = document.createElement('option');
-  option.value = value;
-  option.textContent = song;
-  detectedTrackGroup.append(option);
+function localForId(id) {
+  return library.find((song) => song.id === id) || null;
 }
+
+/* ------------------------------------------------------------ local playing */
+
+async function playLocalTrack(local) {
+  if (!local) return false;
+  const request = ++playbackRequest;
+  const pauseExternal = !isLocalPlayback() && activeSession?.playing && typeof host.musicPlayerMedia === 'function';
+  localPlayback = true;
+  localTrackActive = true;
+  currentLocal = local;
+  index = Math.max(0, songs.indexOf(`local:${local.id}`));
+  activeSession = null;
+  audio.loop = false;
+  audio.src = local.src;
+  audio.load();
+  title.textContent = local.title;
+  artist.textContent = [local.artist, local.album].filter(Boolean).join(' · ') || 'Artiste et album indisponibles dans les fichiers audio';
+  setArt(local.artwork || DEFAULT_ART);
+  setProgress(0, null);
+  render();
+  try {
+    // Start synchronously in the current user-activation task. A chat request
+    // arrives through an Electron userGesture dispatch, which is lost by awaiting
+    // an unrelated IPC before calling HTMLMediaElement.play().
+    const playback = audio.play();
+    if (pauseExternal) await host.musicPlayerMedia('pause').catch(() => {});
+    await playback;
+    if (request !== playbackRequest) return false;
+    devLog('[music-player] lecture locale démarrée', { title: local.title, currentSrc: audio.currentSrc });
+    localTrackActive = true;
+    playing = true;
+    render();
+    return true;
+  } catch (error) {
+    if (request !== playbackRequest) return false;
+    devLog('[music-player] échec de lecture locale', { title: local.title, src: audio.src, name: error?.name, error: error?.message });
+    playing = false;
+    localTrackActive = false;
+    artist.textContent = `Lecture impossible : ${error.message}`;
+    render();
+    return false;
+  }
+}
+
+function stopLocal() {
+  playbackRequest += 1;
+  audio.pause();
+  audio.currentTime = 0;
+  playing = false;
+  localTrackActive = false;
+  setProgress(0, audio.duration);
+  render();
+}
+
+/* --------------------------------------------------------------- detection */
+
 async function detectSessions() {
-  const result = await host.musicPlayerSessions?.();
-  if (!result?.ok) { if (!isLocalPlayback()) renderSession(null); return; }
-  const detected = (result.sessions || [])
-    .filter((session) => session.title)
-    .map((session) => session.playlist ? `${session.title} — ${session.playlist}` : session.title);
-  for (const song of detected) if (![...track.options].some((option) => option.value === `session:${song}`)) addTrack(song);
-  renderTabs(result.sessions || []);
+  if (!host?.musicPlayerSessions) return;
+  const result = await host.musicPlayerSessions();
+  if (!result?.ok) {
+    if (!isLocalPlayback()) renderSession(null);
+    renderSources([], result?.error);
+    return;
+  }
+  const sessions = Array.isArray(result.sessions) ? result.sessions : [];
+  renderSources(sessions);
   if (isLocalPlayback()) return;
-  const active = result.sessions?.find((session) => session.playing) || result.sessions?.[0];
+  const previousId = activeSession?.id;
+  const active = sessions.find((session) => previousId && session.id === previousId)
+    || sessions.find((session) => session.playing)
+    || sessions[0];
   if (!active) { renderSession(null); return; }
-  const detectedTitle = active.playlist ? `${active.title} — ${active.playlist}` : active.title;
-  const detectedValue = `session:${detectedTitle}`;
-  const detectedIndex = availableSongs.indexOf(detectedValue);
-  if (detectedIndex >= 0) index = detectedIndex;
-  track.value = detectedValue;
-  title.textContent = active.title;
-  artist.textContent = [active.artist, active.album, active.playlist].filter(Boolean).join(' · ') || active.service;
-  service.value = ['deezer', 'spotify', 'youtube'].includes(active.service) ? active.service : 'auto';
-  playing = active.playing;
-  activeSession = active;
   renderSession(active);
 }
 
-function selected() {
-  return availableSongs[index];
-}
-function localForValue(value) {
-  if (!String(value || '').startsWith('local:')) return null;
-  return library.find((song) => `local:${song.id}` === value) || null;
-}
-function selectedTitle() {
-  const local = localForValue(selected());
-  return local?.title || String(selected() || '').replace(/^session:/, '');
-}
-function hasBundledAudioSource() {
-  const source = audio.currentSrc || audio.src;
-  return Boolean(source && library.some((song) => song.src === source));
-}
-function isLocalPlayback() {
-  return localPlayback || hasBundledAudioSource();
-}
-function render() {
-  const toggle = document.getElementById('toggle');
-  const launchStop = document.getElementById('play-selected');
-  toggle.hidden = false;
-  toggle.textContent = playing ? 'Ⅱ' : '▶';
-  toggle.setAttribute('aria-label', playing ? 'Pause' : 'Lecture');
-  launchStop.textContent = localTrackActive ? 'ARRÊTER' : 'LANCER';
-  launchStop.setAttribute('aria-label', localTrackActive ? 'Arrêter le morceau intégré' : 'Lancer le morceau sélectionné');
-}
-function time(seconds) {
-  if (seconds == null || !Number.isFinite(Number(seconds))) return '--:--';
-  const total = Math.max(0, Math.round(seconds));
-  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
-}
-function renderSession(session) {
-  if (isLocalPlayback() && session) return;
-  activeSession = session || null;
-  if (!session) {
-    playing = false;
-    if (!isLocalPlayback()) localTrackActive = false;
-    title.textContent = 'Aucune session média active';
-    artist.textContent = 'Les métadonnées indisponibles restent vides.';
-    art.src = DEFAULT_ART;
-    progress.max = '100';
-    progress.value = '0';
-    current.textContent = '--:--';
-    duration.textContent = '--:--';
-    playbackState.textContent = 'ARRÊTÉ';
-    render();
-    return;
-  }
-  const total = session.duration == null ? null : Number(session.duration);
-  const position = session.position == null ? null : Number(session.position);
-  title.textContent = session.title || 'Titre indisponible';
-  artist.textContent = [session.artist, session.album, session.playlist].filter(Boolean).join(' · ') || 'Informations de l’artiste indisponibles';
-  progress.max = Number.isFinite(total) && total > 0 ? String(total) : '100';
-  progress.value = Number.isFinite(position) && total > 0 ? String(Math.min(total, position)) : '0';
-  current.textContent = time(position);
-  duration.textContent = time(total);
-  art.src = session.artwork || DEFAULT_ART;
-  playing = session.status === 'playing' || session.playing === true;
-  playbackState.textContent = playing ? 'LECTURE' : (session.status === 'paused' ? 'PAUSE' : 'ARRÊTÉ');
-  if (['spotify', 'deezer', 'youtube'].includes(session.service)) service.value = session.service;
-  render();
-}
-function renderTabs(sessions) {
-  mediaTabs.replaceChildren();
-  const tabs = sessions.filter((session) => session.browser && session.title);
-  if (!tabs.length) {
-    mediaTabs.append(Object.assign(document.createElement('p'), { className: 'player__empty', textContent: 'Aucun onglet média exposé par le système.' }));
-    return;
-  }
-  for (const session of tabs) {
-    const row = document.createElement('div');
-    row.className = 'player__tab';
-    const label = document.createElement('strong');
-    label.textContent = `${session.service !== 'unknown' ? session.service.toUpperCase() : session.app}: ${session.title}`;
-    const navigate = document.createElement('button');
-    navigate.type = 'button';
-    navigate.textContent = 'Naviguer';
-    navigate.disabled = !session.canNavigate;
-    navigate.addEventListener('click', async () => {
-      const result = await host.musicPlayerTab({ action: 'navigate', session });
-      if (!result?.ok) console.warn(result?.error || 'Navigation refusée');
-    });
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.textContent = 'Fermer';
-    close.disabled = !session.canClose;
-    close.title = session.canClose ? 'Fermer après confirmation' : 'Le système ne permet pas de fermer cet onglet';
-    close.addEventListener('click', async () => {
-      const result = await host.musicPlayerTab({ action: 'close', session });
-      if (!result?.ok) console.warn(result?.error || 'Fermeture refusée');
-      await detectSessions();
-    });
-    row.append(label, navigate, close);
-    mediaTabs.append(row);
-  }
-}
 function startProgressPolling() {
   clearInterval(progressTimer);
-  progressTimer = setInterval(async () => {
-    const result = await host.musicPlayerSessions?.();
-    if (!result?.ok) { if (!isLocalPlayback()) renderSession(null); return; }
-    renderTabs(result.sessions || []);
-    if (isLocalPlayback()) return;
-    const currentSession = result?.sessions?.find((session) => activeSession && session.id === activeSession.id) || result?.sessions?.find((session) => session.playing);
-    if (currentSession) {
-      renderSession(currentSession);
-    } else {
-      renderSession(null);
-    }
+  progressTimer = setInterval(() => {
+    if (document.hidden) return;
+    detectSessions().catch(() => {});
   }, 2000);
 }
-async function openSelected() {
-  const local = localForValue(selected());
-  if (local) {
-    const request = ++playbackRequest;
-    const pauseExternal = !isLocalPlayback() && activeSession?.playing && typeof host.musicPlayerMedia === 'function';
+
+/* --------------------------------------------------------- sounds panel */
+
+function sourceRow({ label, sublabel, action, quiet, disabled, current }) {
+  const row = document.createElement('div');
+  row.className = `sources__row${current ? ' is-current' : ''}`;
+  const text = document.createElement('span');
+  text.className = 'label';
+  const strong = document.createElement('strong');
+  strong.textContent = label;
+  const small = document.createElement('small');
+  small.textContent = sublabel || '';
+  text.append(strong, small);
+  row.append(text);
+  if (action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = quiet ? 'is-quiet' : '';
+    button.textContent = action.label;
+    button.disabled = Boolean(disabled);
+    button.addEventListener('click', action.run);
+    row.append(button);
+  }
+  return row;
+}
+
+function renderSources(sessions = null, error = '') {
+  if (!sourcesPanel || !capriSources || !externalSources) return;
+  capriSources.replaceChildren();
+  for (const song of library) {
+    const active = currentLocal?.id === song.id && isLocalPlayback();
+    capriSources.append(sourceRow({
+      label: song.title,
+      sublabel: [song.artist, song.mode].filter(Boolean).join(' · ') || 'Son Capri',
+      current: active,
+      action: {
+        label: active ? (playing ? 'Pause' : 'Reprendre') : 'Lire',
+        run: () => {
+          if (active) { togglePlayback(); return; }
+          void playLocalTrack(song);
+        },
+      },
+    }));
+  }
+  if (!library.length) {
+    const empty = document.createElement('p');
+    empty.className = 'sources__empty';
+    empty.textContent = 'Aucun son intégré disponible.';
+    capriSources.append(empty);
+  }
+
+  externalSources.replaceChildren();
+  if (sessions === null) {
+    const pending = document.createElement('p');
+    pending.className = 'sources__empty';
+    pending.textContent = 'Recherche des lecteurs du système…';
+    externalSources.append(pending);
+    return;
+  }
+  if (!sessions.length) {
+    const empty = document.createElement('p');
+    empty.className = 'sources__empty';
+    empty.textContent = error
+      ? `Lecteurs indisponibles : ${error}`
+      : 'Aucun lecteur compatible détecté. Ouvre Spotify, Deezer ou Apple Music pour que Capri voie la piste en cours.';
+    externalSources.append(empty);
+    return;
+  }
+  for (const session of sessions) {
+    const state = session.status === 'playing' ? 'en lecture' : session.status === 'paused' ? 'en pause' : session.status;
+    externalSources.append(sourceRow({
+      label: session.title || 'Titre indisponible',
+      sublabel: [session.artist, session.app || session.service, state, session.note].filter(Boolean).join(' · '),
+      current: activeSession?.id === session.id,
+      action: {
+        label: activeSession?.id === session.id ? 'Actif' : 'Choisir',
+        quiet: activeSession?.id === session.id,
+        run: () => {
+          renderSession(session);
+          setSourcesOpen(false);
+        },
+      },
+    }));
+  }
+}
+
+function setSourcesOpen(open) {
+  sourcesOpen = Boolean(open);
+  sourcesPanel.hidden = !sourcesOpen;
+  stage.classList.toggle('is-sources', sourcesOpen);
+  libraryButton.setAttribute('aria-expanded', String(sourcesOpen));
+  libraryButton.classList.toggle('is-busy', sourcesOpen);
+  if (sourcesOpen) {
+    renderSources(null);
+    detectSessions().catch(() => {});
+  }
+}
+
+/* ---------------------------------------------------------------- controls */
+
+async function togglePlayback() {
+  if (currentLocal && isLocalPlayback()) {
     localPlayback = true;
-    localTrackActive = true;
-    activeSession = null;
-    audio.src = local.src;
-    audio.load();
-    title.textContent = local.title;
-    artist.textContent = [local.artist, local.album].filter(Boolean).join(' · ') || 'Artiste et album indisponibles dans les fichiers audio';
-    art.src = local.artwork || DEFAULT_ART;
-    playbackState.textContent = 'CHARGEMENT';
-    current.textContent = '--:--';
-    duration.textContent = '--:--';
+    if (audio.paused) {
+      try { await audio.play(); } catch (error) { notify(`Lecture impossible : ${error.message}`); }
+    } else audio.pause();
+    return;
+  }
+  if (currentLocal && !activeSession) {
+    await playLocalTrack(currentLocal);
+    return;
+  }
+  if (!activeSession && library.length) {
+    setSourcesOpen(true);
+    notify('Choisis un son intégré, ou lance la lecture dans Deezer, Spotify ou Apple Music.', 3600);
+    return;
+  }
+  if (!activeSession) return;
+  const result = await host?.musicPlayerMedia?.(playing ? 'pause' : 'play');
+  if (!result?.ok) notify(result?.error || 'Aucun lecteur actif ne peut exécuter cette commande.');
+  setTimeout(() => detectSessions().catch(() => {}), 350);
+}
+
+async function stepLocal(direction) {
+  if (!songs.length) return false;
+  localPlayback = true;
+  index = (index + direction + songs.length) % songs.length;
+  const local = localForId(songs[index].replace(/^local:/, ''));
+  if (local) { await playLocalTrack(local); return true; }
+  return false;
+}
+
+toggleButton.addEventListener('click', togglePlayback);
+
+el('previous').addEventListener('click', async () => {
+  if (isLocalPlayback() || (currentLocal && !activeSession)) {
+    if (audio.currentTime > 3) { audio.currentTime = 0; return; }
+    await stepLocal(-1);
+    return;
+  }
+  const result = await host.musicPlayerMedia('previous');
+  if (!result?.ok) notify(result?.error || 'Aucun lecteur actif ne peut passer au titre précédent.');
+  setTimeout(() => detectSessions().catch(() => {}), 350);
+});
+
+el('next').addEventListener('click', async () => {
+  if (isLocalPlayback() || (currentLocal && !activeSession)) {
+    await stepLocal(1);
+    return;
+  }
+  const result = await host.musicPlayerMedia('next');
+  if (!result?.ok) notify(result?.error || 'Aucun lecteur actif ne peut passer au titre suivant.');
+  setTimeout(() => detectSessions().catch(() => {}), 350);
+});
+
+loopButton.addEventListener('click', async () => {
+  const next = !loop;
+  if (activeSession && !isLocalPlayback() && !currentLocal) {
+    if (!activeSession.canRepeat) {
+      notify(`${activeSession.app || 'Ce lecteur'} ne permet pas de régler la lecture en boucle depuis Capri.`);
+      return;
+    }
+    const result = await host?.musicPlayerRepeat?.(next);
+    if (!result?.ok) {
+      notify(result?.error || 'La lecture en boucle a été refusée par le lecteur.');
+      return;
+    }
+  }
+  if (!(await persistPrefs({ loop: next }))) return;
+  render();
+  notify(next ? 'Lecture en boucle activée.' : 'Lecture en boucle désactivée.', 1800);
+});
+
+heartButton.addEventListener('click', async () => {
+  const key = likeKey();
+  if (!key) return;
+  const next = new Set(liked);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  const before = new Set(liked);
+  liked = next;
+  renderHeart();
+  if (!(await persistPrefs({ liked: [...next] }))) {
+    liked = before;
+    renderHeart();
+    return;
+  }
+  renderHeart();
+  notify(liked.has(key) ? 'Son ajouté à tes sons aimés.' : 'Son retiré de tes sons aimés.', 2000);
+});
+
+libraryButton.addEventListener('click', () => setSourcesOpen(!sourcesOpen));
+el('sources-close').addEventListener('click', () => setSourcesOpen(false));
+el('sources-refresh').addEventListener('click', () => { renderSources(null); detectSessions().catch(() => {}); });
+
+el('minimize').addEventListener('click', async () => {
+  const result = await host?.musicPlayerMinimize?.();
+  if (!result?.ok) notify(result?.error || 'Le lecteur n’a pas pu être réduit dans le Dock.');
+});
+
+/* --------------------------------------------------------------- window move */
+
+// The transparent window has no title bar of its own: grabbing the card's background moves it,
+// the controls themselves staying clickable.
+const card = el('card');
+const GRABBED = 'button, .rail, .player__progress, .player__controls, .player__window';
+let moveSession = null;
+
+card?.addEventListener('pointerdown', (event) => {
+  if (event?.button || event.target?.closest?.(GRABBED)) return;
+  event?.preventDefault?.();
+  moveSession = {
+    x: Number(event?.screenX) || 0,
+    y: Number(event?.screenY) || 0,
+    left: window.screenX,
+    top: window.screenY,
+  };
+  try { card.setPointerCapture?.(event.pointerId); } catch { /* capture is best effort */ }
+  stage.classList.add('is-moving');
+});
+card?.addEventListener('pointermove', (event) => {
+  if (!moveSession) return;
+  const request = host?.musicPlayerMove?.({
+    x: moveSession.left + ((Number(event?.screenX) || 0) - moveSession.x),
+    y: moveSession.top + ((Number(event?.screenY) || 0) - moveSession.y),
+  });
+  request?.catch?.(() => {});
+});
+const endMove = () => {
+  if (!moveSession) return;
+  moveSession = null;
+  stage.classList.remove('is-moving');
+};
+card?.addEventListener('pointerup', endMove);
+card?.addEventListener('pointercancel', endMove);
+
+/* ------------------------------------------------------------ audio events */
+
+audio.addEventListener('loadedmetadata', () => {
+  if (!isLocalPlayback()) return;
+  setProgress(audio.currentTime, audio.duration);
+  renderProgress();
+});
+audio.addEventListener('timeupdate', () => {
+  if (!isLocalPlayback() || dragging) return;
+  setProgress(audio.currentTime, audio.duration);
+});
+audio.addEventListener('durationchange', () => {
+  if (!isLocalPlayback()) return;
+  renderProgress();
+});
+audio.addEventListener('play', () => {
+  if (!isLocalPlayback()) return;
+  localPlayback = true;
+  playing = true;
+  localTrackActive = true;
+  render();
+});
+audio.addEventListener('pause', () => {
+  if (!isLocalPlayback()) return;
+  playing = false;
+  render();
+});
+audio.addEventListener('ended', async () => {
+  if (!isLocalPlayback()) return;
+  if (loop) {
     try {
-      // Start synchronously in the current user-activation task. A chat request
-      // arrives through an Electron userGesture dispatch, which is lost by awaiting
-      // an unrelated IPC before calling HTMLMediaElement.play().
-      const playback = audio.play();
-      if (pauseExternal) await host.musicPlayerMedia('pause').catch(() => {});
-      await playback;
-      if (request !== playbackRequest) return false;
-      devLog('[music-player] lecture locale démarrée', { title: local.title, currentSrc: audio.currentSrc });
-      playing = true;
-      playbackState.textContent = 'LECTURE';
-      render();
-      return true;
+      audio.currentTime = 0;
+      await audio.play();
     } catch (error) {
-      if (request !== playbackRequest) return false;
-      devLog('[music-player] échec de lecture locale', { title: local.title, src: audio.src, name: error?.name, error: error?.message });
-      playing = false;
-      localTrackActive = false;
-      playbackState.textContent = 'PRÊT';
-      artist.textContent = `Lecture impossible : ${error.message}`;
-      render();
-      return false;
+      notify(`Lecture impossible : ${error.message}`);
     }
     return;
   }
-  playbackRequest += 1;
-  localPlayback = false;
-  localTrackActive = false;
-  audio.pause();
-  audio.removeAttribute('src');
-  audio.load();
-  const result = await host.musicPlayerPlay({ title: selectedTitle(), service: service.value });
-  if (result?.ok) {
-    title.textContent = selectedTitle();
-    artist.textContent = `Recherche ouverte sur ${String(result.service || service.value).toUpperCase()} · lance le morceau dans le navigateur ou l’application.`;
-  }
-  else artist.textContent = result?.error || 'La recherche musicale n’a pas pu être ouverte.';
-  return Boolean(result?.ok);
-}
-track.addEventListener('change', () => { index = availableSongs.indexOf(track.value); render(); openSelected(); });
-document.getElementById('play-selected').addEventListener('click', () => {
-  index = availableSongs.indexOf(track.value);
-  if (index < 0) return;
-  if (isLocalPlayback() && localTrackActive) {
-    playbackRequest += 1;
-    audio.pause();
-    audio.currentTime = 0;
-    playing = false;
-    localTrackActive = false;
-    progress.value = '0';
-    current.textContent = '0:00';
-    playbackState.textContent = 'ARRÊTÉ';
-    render();
-    return;
-  }
-  void openSelected();
+  playing = false;
+  render();
+  if (songs.length > 1) await stepLocal(1);
 });
+audio.addEventListener('error', () => {
+  if (!isLocalPlayback()) return;
+  playing = false;
+  localTrackActive = false;
+  const mediaError = audio.error;
+  artist.textContent = mediaError
+    ? `Fichier audio illisible (code ${mediaError.code}).`
+    : 'Le fichier audio n’a pas pu être lu.';
+  notify(artist.textContent);
+  render();
+});
+
+/* ------------------------------------------------------- main → renderer */
+
 window.addEventListener('capri:music-local-play', async (event) => {
   const { id, requestId } = event.detail || {};
   const local = library.find((song) => song.id === id);
@@ -323,85 +726,10 @@ window.addEventListener('capri:music-local-play', async (event) => {
     await host.musicPlayerLocalResult?.({ id, requestId, ok: false, error: 'Morceau Capri introuvable.' });
     return;
   }
-  track.value = `local:${local.id}`;
-  index = songs.indexOf(track.value);
-  const ok = await openSelected();
-  await host.musicPlayerLocalResult?.({ id, requestId, ok, error: ok ? '' : 'Le navigateur n’a pas pu démarrer la lecture audio.' });
+  const ok = await playLocalTrack(local);
+  await host?.musicPlayerLocalResult?.({ id, requestId, ok, error: ok ? '' : 'Le navigateur n’a pas pu démarrer la lecture audio.' });
 });
-service.addEventListener('change', render);
-document.getElementById('toggle').addEventListener('click', async () => {
-  if (isLocalPlayback()) {
-    localPlayback = true;
-    if (audio.paused) await audio.play().catch((error) => { artist.textContent = `Lecture impossible : ${error.message}`; });
-    else audio.pause();
-    return;
-  }
-  const selectedLocal = localForValue(track.value);
-  if (selectedLocal) {
-    index = songs.indexOf(`local:${selectedLocal.id}`);
-    void openSelected();
-    return;
-  }
-  const result = await host.musicPlayerMedia(playing ? 'pause' : 'play');
-  if (!result?.ok) artist.textContent = result?.error || 'Aucun lecteur actif ne peut exécuter cette commande.';
-  setTimeout(() => detectSessions().catch(() => {}), 350);
-});
-document.getElementById('previous').addEventListener('click', async () => {
-  if (isLocalPlayback()) { localPlayback = true; index = (index - 1 + songs.length) % songs.length; track.value = songs[index]; openSelected(); return; }
-  const result = await host.musicPlayerMedia('previous');
-  if (!result?.ok) artist.textContent = result?.error || 'Aucun lecteur actif ne peut passer au titre précédent.';
-  setTimeout(() => detectSessions().catch(() => {}), 350);
-});
-document.getElementById('next').addEventListener('click', async () => {
-  if (isLocalPlayback()) { localPlayback = true; index = (index + 1) % songs.length; track.value = songs[index]; openSelected(); return; }
-  const result = await host.musicPlayerMedia('next');
-  if (!result?.ok) artist.textContent = result?.error || 'Aucun lecteur actif ne peut passer au titre suivant.';
-  setTimeout(() => detectSessions().catch(() => {}), 350);
-});
-document.getElementById('heart').addEventListener('click', (event) => { event.currentTarget.classList.toggle('is-liked'); });
-audio.addEventListener('loadedmetadata', () => {
-  if (!isLocalPlayback()) return;
-  const total = Number.isFinite(audio.duration) ? audio.duration : null;
-  progress.max = total > 0 ? String(total) : '100';
-  duration.textContent = time(total);
-  current.textContent = time(audio.currentTime);
-});
-audio.addEventListener('timeupdate', () => {
-  if (!isLocalPlayback()) return;
-  progress.value = String(audio.currentTime || 0);
-  current.textContent = time(audio.currentTime);
-});
-audio.addEventListener('play', () => { if (isLocalPlayback()) { localPlayback = true; playing = true; localTrackActive = true; playbackState.textContent = 'LECTURE'; render(); } });
-audio.addEventListener('pause', () => {
-  if (!isLocalPlayback()) return;
-  playing = false;
-  playbackState.textContent = audio.ended ? 'TERMINÉ' : (localTrackActive ? 'PAUSE' : 'ARRÊTÉ');
-  render();
-});
-audio.addEventListener('ended', () => {
-  if (!isLocalPlayback()) return;
-  index = (index + 1) % songs.length;
-  track.value = songs[index];
-  openSelected();
-});
-audio.addEventListener('error', () => {
-  if (!isLocalPlayback()) return;
-  playing = false;
-  localTrackActive = false;
-  playbackState.textContent = 'ERREUR';
-  const mediaError = audio.error;
-  artist.textContent = mediaError
-    ? `Fichier audio illisible (code ${mediaError.code}).`
-    : 'Le fichier audio n’a pas pu être lu.';
-  render();
-});
-progress.addEventListener('input', () => {
-  if (!isLocalPlayback() || !Number.isFinite(audio.duration)) return;
-  current.textContent = time(Number(progress.value));
-});
-progress.addEventListener('change', () => {
-  if (isLocalPlayback() && Number.isFinite(audio.duration)) audio.currentTime = Number(progress.value);
-});
+
 let closeRequested = false;
 async function closePlayer(event) {
   devLog('[music-player:close] renderer: événement reçu', event.type, {
@@ -410,13 +738,9 @@ async function closePlayer(event) {
   });
   event.preventDefault();
   event.stopPropagation();
-  if (closeRequested) {
-    devLog('[music-player:close] renderer: demande déjà en cours');
-    return;
-  }
+  if (closeRequested) return;
   closeRequested = true;
   try {
-    devLog('[music-player:close] renderer: appel host.musicPlayerClose');
     const result = await host.musicPlayerClose();
     devLog('[music-player:close] renderer: résultat', result);
     if (!result?.ok) {
@@ -428,15 +752,31 @@ async function closePlayer(event) {
     console.error('[music-player:close] renderer: exception', error);
   }
 }
-const closeButton = document.getElementById('close');
-// Pointerdown remains reliable if Electron suppresses click on a frameless drag-region edge.
-// Keep click for keyboard activation; closeRequested prevents the pointer click firing twice.
-closeButton.addEventListener('click', closePlayer);
+el('close').addEventListener('click', closePlayer);
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) detectSessions().catch(() => {});
+});
+window.addEventListener('pagehide', () => clearInterval(progressTimer));
+
+/* ------------------------------------------------------------------ startup */
+
 render();
-host.onMusicLibraryChanged?.(() => initializeLibrary().catch((error) => devLog('[music-player] actualisation catalogue échouée', error)));
+if (host?.musicPlayerLibrary) {
+  installLibrary(bundledLibrary);
+}
+host?.onMusicLibraryChanged?.(() => initializeLibrary().catch((error) => devLog('[music-player] actualisation catalogue échouée', error)));
+const storedPrefs = host?.musicPlayerPrefs?.();
+storedPrefs?.then?.((prefs) => {
+  if (prefs?.ok) {
+    loop = prefs.loop === true;
+    liked = new Set(Array.isArray(prefs.liked) ? prefs.liked : []);
+    render();
+  }
+})?.catch?.(() => {});
 initializeLibrary().catch((error) => {
   devLog('[music-player] initialisation de la bibliothèque échouée', error);
-  host.musicPlayerReady?.({ ok: false, error: 'La bibliothèque des morceaux intégrés n’a pas pu être chargée.' });
+  host?.musicPlayerReady?.({ ok: false, error: 'La bibliothèque des morceaux intégrés n’a pas pu être chargée.' });
 });
 detectSessions().catch((error) => console.error('Unable to detect music sessions:', error));
 startProgressPolling();

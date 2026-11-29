@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const cp = require('node:child_process');
 
@@ -17,6 +18,9 @@ const AUTOMATION_TARGETS = Object.freeze({
   systemEvents: { id: 'systemEvents', targetApp: 'System Events', nameFr: 'Événements système (System Events)', nameEn: 'System Events', probe: 'systemEvents', descFr: 'Vérifie la lecture des processus visibles utilisée par Capri pour observer et contrôler les fenêtres.', descEn: 'Verifies the visible-process query Capri uses to observe and control windows.' },
   spotify: { id: 'spotify', targetApp: 'Spotify', nameFr: 'Spotify', nameEn: 'Spotify', probe: 'spotify', descFr: 'La vérification interroge l’état de lecture de Spotify, uniquement si l’application est déjà ouverte.', descEn: 'The check reads Spotify playback state, only while the app is already running.' },
   deezer: { id: 'deezer', targetApp: 'Deezer', nameFr: 'Deezer', nameEn: 'Deezer', probe: 'deezer', descFr: 'La vérification interroge l’état de lecture de Deezer, uniquement si l’application est déjà ouverte.', descEn: 'The check reads Deezer playback state, only while the app is already running.' },
+  // One target for the playback check of both music apps. The description is the exact
+  // wording the permissions window must show.
+  musicPlayback: { id: 'musicPlayback', targetApp: 'Deezer et Apple Music', nameFr: 'Vérification de lecture — Deezer et Apple Music', nameEn: 'Playback check — Deezer and Apple Music', probe: 'musicPlayback', descFr: 'La vérification interroge l’état de lecture de Deezer et Apple Music, uniquement si l’application est déjà ouverte.', descEn: 'The check reads Deezer and Apple Music playback state, only while the app is already running.' },
   chrome: { id: 'chrome', targetApp: 'Google Chrome', nameFr: 'Google Chrome — page active', nameEn: 'Google Chrome — active page', probe: 'browser', running: 'Google Chrome', browser: true, descFr: 'Autorise Capri à lire l’adresse et le titre de l’onglet actif. Aucune page n’est modifiée.', descEn: 'Allows Capri to read the active tab address and title. No page is modified.' },
   brave: { id: 'brave', targetApp: 'Brave Browser', nameFr: 'Brave — page active', nameEn: 'Brave — active page', probe: 'browser', running: 'Brave Browser', browser: true, descFr: 'Autorise Capri à lire l’adresse et le titre de l’onglet actif. Aucune page n’est modifiée.', descEn: 'Allows Capri to read the active tab address and title. No page is modified.' },
   edge: { id: 'edge', targetApp: 'Microsoft Edge', nameFr: 'Microsoft Edge — page active', nameEn: 'Microsoft Edge — active page', probe: 'browser', running: 'Microsoft Edge', browser: true, descFr: 'Autorise Capri à lire l’adresse et le titre de l’onglet actif. Aucune page n’est modifiée.', descEn: 'Allows Capri to read the active tab address and title. No page is modified.' },
@@ -107,12 +111,14 @@ const PERMISSIONS_META = {
       'Fermeture d’applications à la demande',
       'Pilotage des fenêtres système via System Events',
       'Contrôle de lecture multimédia dans les applications compatibles',
+      'Vérification de l’état de lecture de Deezer et Apple Music (applications déjà ouvertes uniquement)',
       'Lecture de l’adresse et du titre de l’onglet actif du navigateur (traduction de page)'
     ],
     affectedEn: [
       'Graceful application closing upon user confirmation',
       'System window orchestration via System Events',
       'Media playback control in compatible apps',
+      'Deezer and Apple Music playback-state check (already running apps only)',
       'Reading the browser active tab address and title (page translation)'
     ],
     instructionsFr: 'Ouvrez Réglages Système → Confidentialité et sécurité → Automatisation, puis vérifiez que Capri est autorisé à contrôler les applications cibles, notamment Événements système lorsque cette autorisation est nécessaire. L’autorisation est accordée séparément pour chaque application et peut être demandée lors du premier Apple Event. Après une modification manuelle, vérifiez à nouveau ou redémarrez Capri. L’entrée Capri/Electron dépend de la façon dont l’application est exécutée, empaquetée et signée.',
@@ -201,6 +207,84 @@ function checkScreenRecording({ systemPreferences, platform = process.platform }
 }
 
 /** Interroge une cible Apple Events en lecture seule uniquement après une action explicite. */
+const SYSTEM_EVENTS_PROBE = 'tell application "System Events" to get name of first process whose visible is true';
+// Targets whose Apple Event may depend on the System Events switch as well.
+const MEDIA_PROBES = new Set(['spotify', 'deezer']);
+// Said next to a granted-but-unreadable Deezer: the switch is real, the application just has no
+// playback interface for macOS to run.
+const DEEZER_NOT_SCRIPTABLE = ' Deezer 8 ne déclare aucun dictionnaire AppleScript : aucune autorisation ne permet aujourd’hui de lire sa lecture depuis Capri.';
+// A standard, side-effect free Apple Event that every application answers without being
+// activated. Sending it is what makes macOS show its Automation prompt, and telling a closed
+// app would launch it, so callers check that the app is already running first.
+const identityProbe = (app) => `tell application "${app}" to get name`;
+// Errors that mean the event never reached the application, so the switch was not exercised.
+const AE_NOT_DELIVERED = /(-600|-609|-610|isn.t running|not running)/i;
+// Apple Music's macOS application is named "Music".
+const MUSIC_APPS = Object.freeze([
+  { process: 'Deezer', label: 'Deezer' },
+  { process: 'Music', label: 'Apple Music' },
+]);
+
+// Whether the running .app declares why it sends Apple Events. Without that declaration macOS
+// refuses the event without ever showing its prompt (-1743), which looks like a silent refusal,
+// and it is the case of the Electron bundle used when Capri runs from source.
+function appleEventsPromptState(exePath = process.execPath) {
+  try {
+    const plist = path.resolve(path.dirname(path.dirname(exePath)), 'Info.plist');
+    // Binary and XML plists both keep the key readable as ASCII.
+    return fs.readFileSync(plist, 'latin1').includes('NSAppleEventsUsageDescription') ? 'declared' : 'missing';
+  } catch {
+    return 'unknown';
+  }
+}
+
+function automationDeniedMessage(targetApp) {
+  const base = `macOS a refusé l’Apple Event vers ${targetApp}.`;
+  const prompt = appleEventsPromptState();
+  if (prompt === 'missing') {
+    return `${base} Cette copie de Capri ne peut pas afficher la demande de macOS : l’application hôte (bundle de développement) ne déclare pas l’usage des Apple Events. Utilise l’application empaquetée, ou déclare-le avec « npm run mac:dev-apple-events », puis vérifie à nouveau.`;
+  }
+  if (prompt === 'declared') {
+    return `${base} Autorise Capri pour cette application dans Réglages Système → Confidentialité et sécurité → Automatisation, puis clique sur « Vérifier à nouveau ».`;
+  }
+  return `${base} Autorise Capri dans Réglages Système → Confidentialité et sécurité → Automatisation, puis vérifie à nouveau.`;
+}
+
+// macOS blocks a refused event before the app sees it. Any other error means the event was
+// delivered: the Automation switch is on and the app simply cannot run the command. Deezer's
+// desktop app is the case that matters: it answers `get name` but has no playback dictionary.
+function appleEventAccess(outcome) {
+  if (outcome?.ok) return 'granted';
+  if (outcome?.denied) return 'denied';
+  if (AE_NOT_DELIVERED.test(String(outcome?.message || ''))) return 'unknown';
+  return 'granted';
+}
+
+async function probeMediaApp(exec, app) {
+  const identity = await runAppleEvent(exec, identityProbe(app));
+  const access = appleEventAccess(identity);
+  if (access !== 'granted') return { access, identity, playback: null };
+  const playback = await runAppleEvent(exec, `tell application "${app}" to get player state`, 20000);
+  return { access, identity, playback };
+}
+
+function runAppleEvent(exec, script, timeout = 120000) {
+  return new Promise((resolve) => {
+    exec('osascript', ['-e', script], { timeout }, (err, stdout) => {
+      if (!err) return resolve({ ok: true, details: String(stdout || '').trim() });
+      const message = String(err.stderr || err.message || '');
+      return resolve({ ok: false, denied: AUTOMATION_TCC_DENIED.test(message), message });
+    });
+  });
+}
+
+// Whether an application is open, without launching it: pgrep only looks.
+function processIsRunning(exec, name) {
+  return new Promise((resolve) => {
+    exec('pgrep', ['-x', name], { timeout: 3000 }, (err) => resolve(!err));
+  });
+}
+
 async function checkAutomation({ targetId = 'systemEvents', targetApp, exec = cp.execFile, platform = process.platform, probe = false } = {}) {
   if (platform !== 'darwin') {
     return { id: 'automation', status: 'unsupported', granted: false };
@@ -213,12 +297,73 @@ async function checkAutomation({ targetId = 'systemEvents', targetApp, exec = cp
   // macOS's Automation prompt, so only run it after an explicit user action.
   if (!probe) return { id: 'automation', status: 'unknown', granted: false, targetId: target.id, targetApp: target.targetApp, error: 'macOS does not expose Automation status without sending an Apple Event.' };
 
+  // The combined playback check addresses only apps that are already open. Nothing here
+  // can start Deezer or Apple Music: telling an unopened app would launch it.
+  if (target.probe === 'musicPlayback') {
+    const running = [];
+    for (const app of MUSIC_APPS) {
+      if (await processIsRunning(exec, app.process)) running.push(app);
+    }
+    if (!running.length) {
+      return {
+        id: 'automation', status: 'unknown', granted: false, targetId: target.id, targetApp: target.targetApp,
+        requestSent: false,
+        error: 'Ouvre Deezer ou Apple Music avant cette vérification : Capri n’interroge que les applications déjà ouvertes et n’en lance aucune.',
+      };
+    }
+    const apps = [];
+    for (const app of running) {
+      const probe = await probeMediaApp(exec, app.process);
+      apps.push({
+        app: app.label,
+        status: probe.access,
+        details: probe.playback?.ok ? probe.playback.details : probe.identity?.details || '',
+        playbackReadable: Boolean(probe.playback?.ok),
+        error: probe.access === 'granted'
+          ? (probe.playback?.ok ? '' : probe.playback?.message || '')
+          : probe.identity?.message || '',
+      });
+    }
+    const granted = apps.find((entry) => entry.status === 'granted');
+    if (granted) {
+      const unreadable = apps.filter((entry) => entry.status === 'granted' && !entry.playbackReadable);
+      return {
+        id: 'automation', status: 'granted', granted: true, targetId: target.id, targetApp: granted.app,
+        requestSent: true, details: granted.details, apps,
+        note: unreadable.length
+          ? `${unreadable.map((entry) => entry.app).join(' et ')} ${unreadable.length > 1 ? 'ont reçu' : 'a reçu'} l’Apple Event, mais ${unreadable.length > 1 ? 'ne répondent' : 'ne répond'} pas à la requête de lecture : l’autorisation est accordée, la piste en cours reste illisible.`
+          : '',
+      };
+    }
+    // Deezer's own prompt can stay hidden when the System Events switch is missing; asking
+    // System Events here is what makes that dialog appear. It is a read-only query.
+    const systemEvents = await runAppleEvent(exec, SYSTEM_EVENTS_PROBE);
+    const denied = apps.some((entry) => entry.status === 'denied');
+    return {
+      id: 'automation',
+      status: denied ? 'denied' : 'unknown',
+      granted: false,
+      targetId: target.id,
+      targetApp: target.targetApp,
+      requestSent: true,
+      apps,
+      systemEvents: {
+        status: systemEvents.ok ? 'granted' : systemEvents.denied ? 'denied' : 'unknown',
+        error: systemEvents.message || '',
+      },
+      note: '',
+      error: denied
+        ? automationDeniedMessage('Deezer ou Apple Music')
+        : `${apps.map((entry) => entry.error).filter(Boolean).join(' ') || 'La vérification n’a pas abouti.'} Une demande Événements système a aussi été envoyée : accepte-la dans la boîte macOS, puis vérifie à nouveau.`,
+    };
+  }
+
   // Media players and browsers are probed only if already running: tell-application can launch
   // a target, which would be surprising from a permission button. System Events is queried for a
   // read-only visible-process name; browsers answer with a harmless window count.
   if (['spotify', 'deezer', 'browser'].includes(target.probe)) {
     const runningName = target.running || target.targetApp;
-    const running = await new Promise((resolve) => exec('pgrep', ['-x', runningName], { timeout: 3000 }, (err) => resolve(!err)));
+    const running = await processIsRunning(exec, runningName);
     if (!running) {
       return {
         id: 'automation', status: 'unknown', granted: false, targetId: target.id, targetApp: target.targetApp,
@@ -229,49 +374,86 @@ async function checkAutomation({ targetId = 'systemEvents', targetApp, exec = cp
       };
     }
   }
+  // Deezer and Spotify: the standard event asks macOS first, the playback query only says
+  // whether the app can be read, never whether the permission exists.
+  if (['spotify', 'deezer'].includes(target.probe)) {
+    const probe = await probeMediaApp(exec, target.targetApp);
+    if (probe.access === 'denied') {
+      return {
+        id: 'automation', status: 'denied', granted: false, targetId: target.id,
+        targetApp: target.targetApp, requestSent: true,
+        error: automationDeniedMessage(target.targetApp),
+      };
+    }
+    if (probe.access === 'granted') {
+      return {
+        id: 'automation', status: 'granted', granted: true, targetId: target.id,
+        targetApp: target.targetApp, requestSent: true,
+        details: probe.playback?.ok ? probe.playback.details : probe.identity?.details || '',
+        playbackReadable: Boolean(probe.playback?.ok),
+        note: probe.playback?.ok
+          ? ''
+          : `${target.targetApp} a reçu l’Apple Event, mais ne répond pas à la requête de lecture : l’autorisation est accordée, la piste en cours reste illisible.${target.probe === 'deezer' ? DEEZER_NOT_SCRIPTABLE : ''}`,
+      };
+    }
+    const systemEvents = await runAppleEvent(exec, SYSTEM_EVENTS_PROBE);
+    return {
+      id: 'automation', status: 'unknown', granted: false, targetId: target.id,
+      targetApp: target.targetApp, requestSent: true,
+      systemEvents: {
+        status: systemEvents.ok ? 'granted' : systemEvents.denied ? 'denied' : 'unknown',
+        error: systemEvents.message || '',
+      },
+      error: `${probe.identity?.message || 'L’Apple Event n’a pas atteint l’application.'} Une demande Événements système a aussi été envoyée : accepte-la dans la boîte macOS, puis clique sur « Vérifier à nouveau ».`,
+    };
+  }
+
   const script = target.probe === 'systemEvents'
-    ? 'tell application "System Events" to get name of first process whose visible is true'
-    : target.probe === 'browser'
-      ? `tell application "${target.targetApp}" to count windows`
-      : `tell application "${target.targetApp}" to get player state`;
-  return new Promise((resolve) => {
-    // Leave enough time for the native TCC dialog and the user's choice. execFile is async, so
-    // this does not block Electron's main thread.
-    exec('osascript', ['-e', script], { timeout: 120000 }, (err, stdout) => {
-      if (!err) {
-        return resolve({
-          id: 'automation',
-          status: 'granted',
-          granted: true,
-          targetId: target.id,
-          targetApp: target.targetApp,
-          requestSent: true,
-          details: String(stdout || '').trim(),
-        });
-      }
-      const msg = String(err.stderr || err.message || '');
-      if (AUTOMATION_TCC_DENIED.test(msg)) {
-        return resolve({
-          id: 'automation',
-          status: 'denied',
-          granted: false,
-          targetId: target.id,
-          targetApp: target.targetApp,
-          requestSent: true,
-          error: msg,
-        });
-      }
-      return resolve({
-        id: 'automation',
-        status: 'unknown',
-        granted: false,
-        targetId: target.id,
-        targetApp: target.targetApp,
-        requestSent: true,
-        error: msg,
-      });
-    });
-  });
+    ? SYSTEM_EVENTS_PROBE
+    : `tell application "${target.targetApp}" to count windows`;
+  const outcome = await runAppleEvent(exec, script, 120000);
+  if (outcome.ok) {
+    return {
+      id: 'automation',
+      status: 'granted',
+      granted: true,
+      targetId: target.id,
+      targetApp: target.targetApp,
+      requestSent: true,
+      details: outcome.details,
+    };
+  }
+  if (outcome.denied) {
+    return {
+      id: 'automation',
+      status: 'denied',
+      granted: false,
+      targetId: target.id,
+      targetApp: target.targetApp,
+      requestSent: true,
+      error: outcome.message,
+    };
+  }
+  // A media query that fails for another reason (a dictionary without that property, an app
+  // macOS will not script) still benefits from the System Events dialog being raised once.
+  const systemEvents = MEDIA_PROBES.has(target.probe) ? await runAppleEvent(exec, SYSTEM_EVENTS_PROBE) : null;
+  return {
+    id: 'automation',
+    status: 'unknown',
+    granted: false,
+    targetId: target.id,
+    targetApp: target.targetApp,
+    requestSent: true,
+    ...(systemEvents ? {
+      systemEvents: {
+        status: systemEvents.ok ? 'granted' : systemEvents.denied ? 'denied' : 'unknown',
+        error: systemEvents.message || '',
+      },
+    } : {}),
+    error: systemEvents
+      ? `${outcome.message} Une demande Événements système a aussi été envoyée : accepte-la dans la boîte macOS, puis clique sur « Vérifier à nouveau ».`
+      : outcome.message,
+  };
 }
 
 async function checkAllPermissions({ systemPreferences, prompt = false, exec = cp.execFile, platform = process.platform } = {}) {
@@ -338,12 +520,19 @@ async function requestAutomationTarget(targetId, { exec = cp.execFile, platform 
     granted: result.granted,
     requestSent: Boolean(result.requestSent),
     error: result.error,
+    // The permission can be granted while the app cannot answer the playback query.
+    playbackReadable: Boolean(result.playbackReadable),
+    note: result.note || '',
+    // Per-app and System Events details are kept so the panel can explain exactly which
+    // switch macOS is missing.
+    ...(Array.isArray(result.apps) ? { apps: result.apps } : {}),
+    ...(result.systemEvents ? { systemEvents: result.systemEvents } : {}),
     message: result.status === 'granted'
       ? `Apple Event vers ${result.targetApp} réussi : autorisation vérifiée.`
       : result.status === 'denied'
         ? `La requête Apple Events vers ${result.targetApp} a été bloquée. Ouvrez Réglages Système pour modifier l’autorisation.`
         : result.requestSent
-          ? `La requête Apple Events vers ${result.targetApp} a été envoyée, mais l’autorisation reste impossible à déterminer.`
+          ? result.error || `La requête Apple Events vers ${result.targetApp} a été envoyée, mais l’autorisation reste impossible à déterminer.`
           : result.error || `Aucune requête n’a été envoyée vers ${result.targetApp}.`,
   };
 }

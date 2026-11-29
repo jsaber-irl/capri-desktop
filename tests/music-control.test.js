@@ -118,6 +118,51 @@ test('macOS Spotify adapter uses explicit AppleScript commands and reports its m
   assert.ok(calls.some(([file, args]) => file === 'osascript' && args.includes('tell application "Spotify" to next track')));
 });
 
+test('macOS Apple Music adapter reports the playing track and never addresses a closed app', async () => {
+  const calls = [];
+  let open = false;
+  const execFile = (file, args, _options, callback) => {
+    calls.push([file, args]);
+    if (file === 'pgrep') return open ? callback(null, '42', '') : callback(Object.assign(new Error('none'), { code: 1 }));
+    if (file === 'osascript') return callback(null, 'playing¦Song M¦Artist M¦Album M¦201.4¦12.2', '');
+    callback(null, '', '');
+  };
+  const controller = createMusicController({ platform: 'darwin', adapters: createPlatformAdapters('darwin', { execFile }) });
+  const closed = await controller.list();
+  assert.equal(closed.sessions.length, 0);
+  assert.equal(calls.filter(([file]) => file === 'osascript').length, 0, 'a closed Music app receives no Apple Event');
+
+  open = true;
+  const current = await controller.command({ action: 'current', service: 'apple' });
+  assert.equal(current.ok, true);
+  assert.equal(current.session.title, 'Song M');
+  assert.equal(current.session.artist, 'Artist M');
+  assert.equal(current.session.duration, 201.4);
+  assert.equal(current.session.position, 12.2);
+  assert.equal(current.session.canSeek, true);
+  assert.equal(current.session.canRepeat, true);
+  assert.equal((await controller.command({ action: 'next', service: 'apple' })).ok, true);
+  assert.ok(calls.some(([file, args]) => file === 'osascript' && args.includes('tell application "Music" to next track')));
+});
+
+test('seek and repeat are dispatched only to adapters that advertise them', async () => {
+  const calls = [];
+  const controller = createMusicController({ adapters: [{
+    name: 'mock',
+    list: async () => [session('spotify', 'spotify', true, { canSeek: true, canRepeat: true }), session('deezer', 'deezer', true, { canSeek: false, canRepeat: false })],
+    control: async (s, action, value) => { calls.push([s.id, action, value]); return { ok: true }; },
+  }] });
+  const sought = await controller.command({ action: 'seek', service: 'spotify', position: 42.5 });
+  assert.equal(sought.ok, true);
+  assert.equal(sought.position, 42.5);
+  const repeated = await controller.command({ action: 'repeat', service: 'spotify', position: true });
+  assert.equal(repeated.repeat, true);
+  assert.deepEqual(calls, [['spotify', 'seek', 42.5], ['spotify', 'repeat', true]]);
+  assert.equal((await controller.command({ action: 'seek', service: 'deezer', position: 10 })).status, 'unsupported');
+  assert.equal((await controller.command({ action: 'repeat', service: 'deezer', position: true })).status, 'unsupported');
+  assert.equal((await controller.command({ action: 'seek', service: 'spotify', position: -1 })).status, 'invalid_value');
+});
+
 test('macOS Deezer adapter detects track and playlist metadata', async () => {
   const execFile = (file, args, _options, callback) => {
     if (file === 'pgrep') return callback(null, '42', '');
@@ -129,6 +174,21 @@ test('macOS Deezer adapter detects track and playlist metadata', async () => {
   assert.equal(current.session.title, 'Track D');
   assert.equal(current.session.playlist, 'My Playlist');
   assert.equal((await controller.command({ action: 'next', service: 'deezer' })).ok, true);
+});
+
+test('a Deezer without a scripting dictionary names the cause instead of a syntax error', async () => {
+  const execFile = (file, _args, _options, callback) => {
+    if (file === 'pgrep') return callback(null, '42', '');
+    const failure = new Error('osascript failed');
+    failure.stderr = '0:42: execution error: Expected end of line but found identifier. (-2741)';
+    return callback(failure, '', failure.stderr);
+  };
+  const controller = createMusicController({ platform: 'darwin', adapters: createPlatformAdapters('darwin', { execFile }) });
+  const result = await controller.command({ action: 'current', service: 'deezer' });
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'unavailable');
+  const deezerError = result.errors.find((entry) => entry.adapter === 'deezer-macos');
+  assert.match(deezerError.error, /aucun dictionnaire AppleScript/u);
 });
 
 test('Linux MPRIS adapter discovers a web session, classifies its service from its URL, and controls it by player id', async () => {

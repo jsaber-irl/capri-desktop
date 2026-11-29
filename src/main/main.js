@@ -79,7 +79,8 @@ const stt = require('./stt');
 const vision = require('./screen');
 const control = require('./control');
 const { startMediaWatch } = require('./media');
-const { createMusicController } = require('./music-control');
+const { createMusicController, createPlatformAdapters } = require('./music-control');
+const { createBrowserMedia } = require('./browser-media');
 const { createBrowserTabCloser } = require('./browser-tabs');
 const { createTerminal, safeOpenFile, safeOpenPath } = require('./terminal');
 const { ASSISTANTS, assistant } = require('./assistants');
@@ -368,7 +369,10 @@ function rememberMacAutomation(targetId, granted) {
   updateConfig({ macAutomationGranted: current });
 }
 
-const musicControl = createMusicController();
+// The music already playing in the user's own browsers is read (and controlled) from a tab of
+// Safari, Chrome, Edge, Brave or Vivaldi, so no extra Capri window is needed.
+const browserMedia = createBrowserMedia({ platform: process.platform });
+const musicControl = createMusicController({ adapters: [...createPlatformAdapters(process.platform), browserMedia] });
 const runMusicCommand = musicControl.command.bind(musicControl);
 musicControl.command = async (request) => {
   const result = await runMusicCommand(request);
@@ -448,9 +452,61 @@ async function mediaTabAction({ action, session } = {}) {
   const result = await browserTabCloser.close({ browser: target.browserName || target.app, url: target.url });
   return result.ok ? result : { ...result, error: result.reason };
 }
+// The music mini-player owns her listening pose: while it is open the autonomous overlay steps
+// aside, and it only comes back when the window really closes (never on a focus loss).
+let capriHiddenForMusicPlayer = false;
+
+function hideCapriForMusicPlayer() {
+  if (!overlay || overlay.isDestroyed()) return;
+  if (config.load().visible === false) return;
+  if (!overlay.isVisible()) return;
+  capriHiddenForMusicPlayer = true;
+  overlay.hide();
+}
+
+function restoreCapriAfterMusicPlayer() {
+  if (!capriHiddenForMusicPlayer) return;
+  capriHiddenForMusicPlayer = false;
+  if (!overlay || overlay.isDestroyed()) return;
+  if (config.load().visible === false) return;
+  fitOverlay();
+  overlay.showInactive();
+  overlay.setIgnoreMouseEvents(true, { forward: true });
+}
+
+// "Open the music mini-player automatically": when a track is already playing at start-up, and
+// when one really starts playing. Starting Capri never opens the card by itself: the player is
+// only shown once a playing session is confirmed. Closing it while that same track plays does
+// not reopen it, and the check stops while the window is already open, so the music apps are
+// not interrogated for nothing.
+let musicAutoTimer = null;
+let musicAutoKey = '';
+
+function watchMusicAutoOpen() {
+  clearInterval(musicAutoTimer);
+  musicAutoTimer = null;
+  if (config.load().musicPlayerAutoOpen !== true) {
+    musicAutoKey = '';
+    return;
+  }
+  const tick = async () => {
+    if (musicPlayer.isOpen()) return;
+    const snapshot = await musicControl.list().catch(() => null);
+    const playingSession = snapshot?.sessions?.find((session) => session.playing && session.title);
+    if (!playingSession) { musicAutoKey = ''; return; }
+    const key = `${playingSession.adapter}:${playingSession.id}:${playingSession.title}`;
+    if (key === musicAutoKey) return;
+    musicAutoKey = key;
+    musicPlayer.show();
+  };
+  musicAutoTimer = setInterval(() => { tick().catch(() => {}); }, 12000);
+  setTimeout(() => { tick().catch(() => {}); }, 3000);
+}
+
 const musicPlayer = createMusicPlayer({
   BrowserWindow,
   ipcMain,
+  screen,
   preload: path.join(__dirname, '..', 'preload.js'),
   protocolUrl: 'capri://app/src/renderer/music-player.html',
   lang: () => resolveLang(config.load().lang),
@@ -459,6 +515,22 @@ const musicPlayer = createMusicPlayer({
   listMedia: () => musicControl.list(),
   getLibrary: () => dataModsNow().musicLibrary(),
   tabAction: mediaTabAction,
+  getPreferences: () => {
+    const cfg = config.load();
+    return {
+      loop: cfg.musicPlayerLoop === true,
+      liked: Array.isArray(cfg.musicPlayerLiked) ? cfg.musicPlayerLiked : [],
+    };
+  },
+  setPreferences: (patch = {}) => updateConfig({
+    ...(typeof patch.loop === 'boolean' ? { musicPlayerLoop: patch.loop } : {}),
+    ...(Array.isArray(patch.liked) ? { musicPlayerLiked: patch.liked } : {}),
+  }),
+  onOpen: () => hideCapriForMusicPlayer(),
+  onClose: () => restoreCapriAfterMusicPlayer(),
+  // In the Dock the card is out of the way, so she takes her place back on the desktop.
+  onMinimize: () => restoreCapriAfterMusicPlayer(),
+  onRestore: () => hideCapriForMusicPlayer(),
 });
 const translationWindow = createTranslationWindow({
   BrowserWindow,
@@ -1061,6 +1133,7 @@ function updateConfig(patch) {
     if (config.load().rest === 'taskbar') raiseOverlay(); // and her legs over it
   }
   if (did('musicAware')) watchMedia();
+  if (did('musicPlayerAutoOpen')) watchMusicAutoOpen();
   if (did('ears', 'pushToTalk')) registerPushToTalk();
   if (did('ttsEngine', 'chatterboxDir', 'chatterboxUrl', 'chatterboxAuto', 'chatterboxDevice', 'hfEndpoint')) chatterbox.sync(config.load()).catch(() => {});
   if (did('chatModel', 'provider')) { applyTuning(); tuneSoon(); } // (another model: another measurement)
@@ -1485,6 +1558,7 @@ function buildTray() {
     { label: t.display, submenu: [['auto',t.displayAuto],['gl',t.displayGl],['software',t.displaySoftware]].map(([render,label]) => ({ label, type: 'radio', checked: cfg.render === render, click: () => { if (cfg.render === render) return; config.save({ render }); config.flush(); app.relaunch(); app.exit(0); } })) },
     { label: t.lang, submenu: [[t.auto,'auto'],...LANGS.map((language) => [TRAY[language].name,language])].map(([label, language]) => ({ label, type: 'radio', checked: (LANGS.includes(cfg.lang) ? cfg.lang : 'auto') === language, click: () => updateConfig({ lang: language }) })) },
     { label: t.startup, type: 'checkbox', checked: app.getLoginItemSettings(loginItemOptions()).openAtLogin, click: (item) => app.setLoginItemSettings({ ...loginItemOptions(), openAtLogin: item.checked }) },
+    { label: text3('Ouvrir automatiquement le mini lecteur de musique', 'Open the music mini-player automatically', 'Автоматически открывать мини-плеер'), type: 'checkbox', checked: cfg.musicPlayerAutoOpen === true, click: (item) => updateConfig({ musicPlayerAutoOpen: item.checked }) },
     { type: 'separator' },
     ...generalSettingsItems,
   ];
@@ -3335,6 +3409,9 @@ function main() {
     // The first time (nothing chosen yet), her main menu opens and nothing is fetched until you press its button.
     // After that, what she lives on is found, started, and made ready if something is missing (a window opens only
     // if that takes long).
+    // The option only allows the card to appear with a track; the startup check confirms one
+    // is playing before showing it, so Capri never opens the player on its own.
+    watchMusicAutoOpen();
     const firstTime = !config.load().hubDone && !config.load().provisioned;
     if (firstTime && config.load().autoSetup !== false && !process.argv.includes('--no-hub')) setTimeout(() => hub.show(), 1500);
     else if (config.load().autoSetup !== false) setTimeout(() => provision.run(), 1200);

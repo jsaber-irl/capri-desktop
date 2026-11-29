@@ -6,7 +6,11 @@ const path = require('node:path');
 const cp = require('node:child_process');
 const { browserCloseCapability, browserKey } = require('./browser-tabs');
 
-const ACTIONS = new Set(['status', 'current', 'play', 'pause', 'toggle', 'next', 'previous', 'volume', 'volup', 'voldown']);
+const ACTIONS = new Set(['status', 'current', 'play', 'pause', 'toggle', 'next', 'previous', 'volume', 'volup', 'voldown', 'seek', 'repeat']);
+// Deezer's desktop application is an Electron build without a scripting dictionary: macOS runs
+// the generic identity event (so Automation shows as granted) but has no `player state` term to
+// compile. Forwarding osascript's syntax error would hide that, so it is named here.
+const NO_SCRIPTING_DICTIONARY = /(-2741|-1708|Expected (end of line|expression)|syntax error|ne comprend pas)/i;
 const SCRIPT = path.join(__dirname, 'media-control.ps1').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
 
 function execFileAsync(execFile, file, args, options = {}) {
@@ -16,11 +20,24 @@ function execFileAsync(execFile, file, args, options = {}) {
   }));
 }
 
+function deezerUnreadable(error) {
+  const raw = String(error?.stderr || error?.message || '').trim();
+  if (!raw || NO_SCRIPTING_DICTIONARY.test(raw)) {
+    return 'L’application Deezer ne fournit aucune interface de lecture à macOS (aucun dictionnaire AppleScript) : Capri ne peut pas lire la piste en cours, même avec l’autorisation Automatisation accordée.';
+  }
+  return `La piste Deezer n’a pas pu être lue : ${raw.slice(0, 160)}`;
+}
+
 function serviceName(value) {
   const s = String(value || '').toLowerCase();
   if (/spotify/.test(s)) return 'spotify';
   if (/deezer/.test(s)) return 'deezer';
-  if (/youtube music|music\.youtube\.com|youtube-music/.test(s)) return 'youtube';
+  if (/youtube music|music\.youtube\.com|youtube-music|^youtube$/.test(s)) return 'youtube';
+  if (/soundcloud/.test(s)) return 'soundcloud';
+  if (/tidal/.test(s)) return 'tidal';
+  // Apple Music's macOS application is named "Music"; the service tag is "apple" so the
+  // renderer and the capability checks can tell it apart from a browser session.
+  if (/^apple$|apple ?music|\bitunes\b|^music$|\.music\.|music-native/.test(s)) return 'apple';
   return 'unknown';
 }
 
@@ -53,6 +70,13 @@ function normalizeSession(raw, adapter, platform = process.platform) {
     canNavigate: /^https?:\/\//i.test(String(raw.url || '')),
     canClose: mode === 'web' && Boolean(raw.url) && capability.available,
     closeCapability: capability,
+    // Only the controls the adapter really implements are advertised, so the player never
+    // pretends to move a progress bar or repeat a track that the app cannot do.
+    canSeek: raw.canSeek === true,
+    canRepeat: raw.canRepeat === true,
+    // A tab whose page cannot be read is shown, but never pretended to be controllable.
+    canControl: raw.canControl !== false,
+    note: optionalText(raw.note),
     playing: state === 'playing', status: ['playing', 'paused', 'stopped'].includes(state) ? state : 'stopped',
     volume: optionalNumber(raw.volume), canVolume: raw.canVolume === true,
   };
@@ -73,13 +97,18 @@ function createMusicController({ platform = process.platform, adapters = createP
     return { ok: true, platform, sessions: sessions.map((s) => ({ ...s })), errors: results.flat().filter((s) => s?.error) };
   }
 
-  async function command({ action = 'status', service = null, volume = null } = {}) {
+  async function command({ action = 'status', service = null, volume = null, position = null } = {}) {
     action = String(action).toLowerCase();
     service = service ? serviceName(service) : null;
     if (!ACTIONS.has(action)) return { ok: false, status: 'unsupported', error: `Action musicale inconnue : ${action}` };
     if (action === 'volume' && (!Number.isFinite(Number(volume)) || Number(volume) < 0 || Number(volume) > 100)) {
       return { ok: false, status: 'invalid_value', error: 'Le volume doit être compris entre 0 et 100.' };
     }
+    const seekTarget = action === 'seek' ? Number(position) : null;
+    if (action === 'seek' && (!Number.isFinite(seekTarget) || seekTarget < 0)) {
+      return { ok: false, status: 'invalid_value', error: 'La position de lecture est invalide.' };
+    }
+    const repeatOn = action === 'repeat' ? Boolean(position) : null;
 
     const snapshot = await list();
     let candidates = snapshot.sessions;
@@ -87,7 +116,7 @@ function createMusicController({ platform = process.platform, adapters = createP
     if (!candidates.length) {
       const unclassifiedWeb = service ? snapshot.sessions.filter((s) => s.mode === 'web' && s.service === 'unknown') : [];
       if (unclassifiedWeb.length) return { ok: false, status: 'service_unknown', service, sessions: unclassifiedWeb,
-        error: `Le lecteur du navigateur est actif, mais le système ne révèle pas si l’onglet lit ${service === 'spotify' ? 'Spotify' : 'Deezer'}. Capri ne peut pas le cibler sûrement.` };
+        error: `Le lecteur du navigateur est actif, mais le système ne révèle pas si l’onglet lit ${service === 'spotify' ? 'Spotify' : service === 'deezer' ? 'Deezer' : 'Apple Music'}. Capri ne peut pas le cibler sûrement.` };
       const reason = snapshot.errors.length ? 'unavailable' : 'not_found';
       return { ok: false, status: reason, service, sessions: [], errors: snapshot.errors,
         error: reason === 'unavailable' ? snapshot.errors.map((e) => e.error).join('; ') : `Aucun lecteur${service ? ` ${service}` : ''} compatible n’est actif.` };
@@ -107,16 +136,26 @@ function createMusicController({ platform = process.platform, adapters = createP
     if (action === 'status' || action === 'current') return { ok: true, status: target.status, session: target };
     if (action === 'toggle') action = target.playing ? 'pause' : 'play';
     if (['volume', 'volup', 'voldown'].includes(action) && !target.canVolume) return { ok: false, status: 'unsupported', session: target, error: `Le réglage du volume n’est pas disponible via ${target.app}.` };
+    if (action === 'seek' && !target.canSeek) return { ok: false, status: 'unsupported', session: target, error: `${target.app} ne permet pas de déplacer la lecture depuis Capri.` };
+    if (action === 'repeat' && !target.canRepeat) return { ok: false, status: 'unsupported', session: target, error: `${target.app} ne permet pas de régler la lecture en boucle depuis Capri.` };
     const adapter = adapters.find((item) => item.name === target.adapter);
     try {
-      const result = await adapter.control(target, action, action === 'volume' ? Number(volume) : undefined);
+      const value = action === 'volume' ? Number(volume) : action === 'seek' ? seekTarget : action === 'repeat' ? repeatOn : undefined;
+      const result = await adapter.control(target, action, value);
       if (result?.ok === false) return { ...result, session: target };
       if (action === 'play') target.playing = true;
       if (action === 'pause') target.playing = false;
-      return { ok: true, status: action === 'play' ? 'playing' : action === 'pause' ? 'paused' : 'controlled', action, session: target };
+      if (action === 'seek') target.position = seekTarget;
+      return {
+        ok: true,
+        status: action === 'play' ? 'playing' : action === 'pause' ? 'paused' : action === 'seek' ? 'sought' : action === 'repeat' ? 'repeat' : 'controlled',
+        action, session: target,
+        ...(action === 'seek' ? { position: seekTarget } : {}),
+        ...(action === 'repeat' ? { repeat: repeatOn } : {}),
+      };
     } catch (error) {
       const permission = /(-1743|not authorized|not permitted|permission|access denied)/i.test(`${error.message} ${error.stderr || ''}`);
-      const appName = target.app || (target.service === 'deezer' ? 'Deezer' : 'Spotify');
+      const appName = target.app || (target.service === 'deezer' ? 'Deezer' : target.service === 'apple' ? 'Music' : 'Spotify');
       return { ok: false, status: permission ? 'permission_required' : 'error', session: target, error: permission ? `macOS doit autoriser Capri à contrôler ${appName} dans Réglages Système > Confidentialité et sécurité > Automatisation.` : error.message };
     }
   }
@@ -135,7 +174,13 @@ function createPlatformAdapters(platform, { execFile = cp.execFile } = {}) {
       if (!result.ok) throw new Error(result.error || 'Le contrôle multimédia Windows a échoué.');
       return result;
     };
-    return [{ name: 'windows-media', list: async () => (await invoke('list')).sessions || [], control: (s, a, v) => invoke(a, s.id, v) }];
+    return [{
+      name: 'windows-media',
+      list: async () => (await invoke('list')).sessions || [],
+      // Windows' GSMTC shell helper has no seek or repeat setters: those buttons stay
+      // disabled there instead of issuing a command that would do nothing.
+      control: (s, a, v) => invoke(a, s.id, v),
+    }];
   }
 
   if (platform === 'darwin') {
@@ -157,15 +202,31 @@ function createPlatformAdapters(platform, { execFile = cp.execFile } = {}) {
           metadata = await execFileAsync(execFile, 'osascript', ['-e', fallback]);
         }
         const [state, title, artist, album, volume, duration, position] = metadata.split('¦');
-        return /^(playing|paused)$/i.test(state) ? [{
+        if (!/^(playing|paused)$/i.test(state)) return [];
+        // Artwork is a separate read-only query; a dictionary that does not expose it
+        // simply leaves the player's default art in place.
+        let artwork = null;
+        try {
+          artwork = optionalText(await execFileAsync(execFile, 'osascript', ['-e', 'tell application "Spotify" to get artwork url of current track']));
+        } catch { artwork = null; }
+        return [{
           id: 'spotify-native', service: 'spotify', app: 'Spotify', mode: 'native', status: state,
-          title, artist, album, volume: optionalNumber(volume), duration: optionalNumber(duration) === null ? null : Number(duration) / 1000,
-          position: optionalNumber(position), canVolume: true,
-        }] : [];
+          title, artist, album, artwork, volume: optionalNumber(volume),
+          duration: optionalNumber(duration) === null ? null : Number(duration) / 1000,
+          position: optionalNumber(position), canVolume: true, canSeek: true, canRepeat: true,
+        }];
       },
       async control(_session, action, value) {
         const verbs = { play: 'play', pause: 'pause', next: 'next track', previous: 'previous track', volume: `set sound volume to ${Math.round(value)}` };
         if (action === 'toggle') action = 'playpause';
+        if (action === 'seek') {
+          await execFileAsync(execFile, 'osascript', ['-e', `tell application "Spotify" to set player position to ${Math.max(0, Math.round(value))}`]);
+          return { ok: true };
+        }
+        if (action === 'repeat') {
+          await execFileAsync(execFile, 'osascript', ['-e', `tell application "Spotify" to set repeating to ${value ? 'true' : 'false'}`]);
+          return { ok: true };
+        }
         if (action === 'volup' || action === 'voldown') {
           const current = await spotify.list();
           const amount = action === 'volup' ? 5 : -5;
@@ -187,17 +248,37 @@ function createPlatformAdapters(platform, { execFile = cp.execFile } = {}) {
           throw new Error(`Impossible de vérifier si Deezer est ouvert : ${error.message}`);
         }
         const script = 'tell application "Deezer" to (player state as text) & "¦" & (name of current track) & "¦" & (artist of current track) & "¦" & (album of current track) & "¦" & (playlist of current track) & "¦" & (duration of current track) & "¦" & (player position as text)';
+        const fallback = 'tell application "Deezer" to (player state as text) & "¦" & (name of current track) & "¦" & (artist of current track) & "¦" & (album of current track)';
+        const read = (source) => execFileAsync(execFile, 'osascript', ['-e', source]);
         let metadata;
         try {
-          metadata = await execFileAsync(execFile, 'osascript', ['-e', script]);
-        } catch {
-          const fallback = 'tell application "Deezer" to (player state as text) & "¦" & (name of current track) & "¦" & (artist of current track) & "¦" & (album of current track)';
-          metadata = await execFileAsync(execFile, 'osascript', ['-e', fallback]);
+          metadata = await read(script);
+        } catch (error) {
+          try {
+            metadata = await read(fallback);
+          } catch (fallbackError) {
+            throw new Error(deezerUnreadable(fallbackError || error));
+          }
         }
         const [state, title, artist, album, playlist = '', duration, position] = metadata.split('¦');
-        return /^(playing|paused)$/i.test(state) ? [{ id: 'deezer-native', service: 'deezer', app: 'Deezer', mode: 'native', status: state, title, artist, album, playlist, duration: optionalNumber(duration), position: optionalNumber(position) }] : [];
+        if (!/^(playing|paused)$/i.test(state)) return [];
+        let artwork = null;
+        try {
+          artwork = optionalText(await execFileAsync(execFile, 'osascript', ['-e', 'tell application "Deezer" to get artwork url of current track']));
+        } catch { artwork = null; }
+        return [{
+          id: 'deezer-native', service: 'deezer', app: 'Deezer', mode: 'native', status: state,
+          title, artist, album, playlist, artwork,
+          duration: optionalNumber(duration), position: optionalNumber(position),
+          canSeek: true, canRepeat: false,
+        }];
       },
-      async control(_session, action) {
+      async control(_session, action, value) {
+        if (action === 'seek') {
+          await execFileAsync(execFile, 'osascript', ['-e', `tell application "Deezer" to set player position to ${Math.max(0, Math.round(value))}`]);
+          return { ok: true };
+        }
+        if (action === 'repeat') throw new Error('Deezer ne permet pas de régler la lecture en boucle depuis Capri.');
         const verbs = { play: 'play', pause: 'pause', next: 'next track', previous: 'previous track' };
         if (action === 'toggle') action = 'playpause';
         const verb = action === 'playpause' ? 'playpause' : verbs[action];
@@ -206,7 +287,53 @@ function createPlatformAdapters(platform, { execFile = cp.execFile } = {}) {
         return { ok: true };
       },
     };
-    return [spotify, deezer];
+    const appleMusic = {
+      name: 'music-macos',
+      async list() {
+        // Apple Music's process is "Music"; only an already running app is addressed, so
+        // nothing is launched by a status check.
+        try { await execFileAsync(execFile, 'pgrep', ['-x', 'Music']); }
+        catch (error) {
+          if (error.code === 1) return [];
+          throw new Error(`Impossible de vérifier si Apple Music est ouvert : ${error.message}`);
+        }
+        const script = 'tell application "Music" to (player state as text) & "¦" & (name of current track) & "¦" & (artist of current track) & "¦" & (album of current track) & "¦" & (duration of current track) & "¦" & (player position as text)';
+        let metadata;
+        try {
+          metadata = await execFileAsync(execFile, 'osascript', ['-e', script]);
+        } catch {
+          metadata = await execFileAsync(execFile, 'osascript', ['-e', 'tell application "Music" to (player state as text) & "¦" & (name of current track) & "¦" & (artist of current track) & "¦" & (album of current track)']);
+        }
+        const [state, title, artist, album, seconds, position] = metadata.split('¦');
+        if (!/^(playing|paused)$/i.test(state)) return [];
+        const duration = optionalNumber(seconds);
+        return [{
+          id: 'music-native', service: 'apple', app: 'Music', mode: 'native', status: state,
+          title, artist, album,
+          // Music reports its duration in seconds, unlike Spotify's milliseconds.
+          duration: duration === null ? null : Number(duration),
+          position: optionalNumber(position),
+          canSeek: true, canRepeat: true,
+        }];
+      },
+      async control(_session, action, value) {
+        if (action === 'seek') {
+          await execFileAsync(execFile, 'osascript', ['-e', `tell application "Music" to set player position to ${Math.max(0, Math.round(value))}`]);
+          return { ok: true };
+        }
+        if (action === 'repeat') {
+          await execFileAsync(execFile, 'osascript', ['-e', `tell application "Music" to set song repeat to ${value ? 'one' : 'off'}`]);
+          return { ok: true };
+        }
+        const verbs = { play: 'play', pause: 'pause', next: 'next track', previous: 'previous track' };
+        if (action === 'toggle') action = 'playpause';
+        const verb = action === 'playpause' ? 'playpause' : verbs[action];
+        if (!verb) throw new Error(`Action indisponible : ${action}`);
+        await execFileAsync(execFile, 'osascript', ['-e', `tell application "Music" to ${verb}`]);
+        return { ok: true };
+      },
+    };
+    return [spotify, deezer, appleMusic];
   }
 
   if (platform === 'linux') {
@@ -232,11 +359,23 @@ function createPlatformAdapters(platform, { execFile = cp.execFile } = {}) {
             position: positionValue === null ? null : Math.round(positionValue / 1000000),
             artwork, volume: volumeValue === null ? null : Math.round(volumeValue * 100),
             canVolume: volumeValue !== null,
+            // MPRIS exposes Seek and LoopStatus; the web session check above still applies
+            // because a browser tab's player may refuse both.
+            canSeek: !/browser|chrome|chromium|firefox|edge/i.test(id),
+            canRepeat: !/browser|chrome|chromium|firefox|edge/i.test(id),
           };
         }));
         return rows.filter((row) => row.title && /^(playing|paused)$/i.test(row.status || ''));
       },
       async control(session, action, value) {
+        if (action === 'seek') {
+          await call([`--player=${session.id}`, 'position', String(Math.max(0, Number(value))) ]);
+          return { ok: true };
+        }
+        if (action === 'repeat') {
+          await call([`--player=${session.id}`, 'loop', value ? 'Track' : 'None']);
+          return { ok: true };
+        }
         const command = { play: 'play', pause: 'pause', next: 'next', previous: 'previous', volume: 'volume', volup: 'volume', voldown: 'volume' }[action];
         if (!command) throw new Error(`Action indisponible : ${action}`);
         const relative = action === 'volup' ? '0.05+' : action === 'voldown' ? '0.05-' : null;

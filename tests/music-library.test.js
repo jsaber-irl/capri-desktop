@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'music-player.html'), 'utf8');
 const playerCss = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'music-player.css'), 'utf8');
 const playerScript = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'music-player.js'), 'utf8');
+const windowSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'music-player.js'), 'utf8');
 const library = require('../src/renderer/music-library');
 
 const songsDirectory = path.join(__dirname, '..', 'assets', 'songs');
@@ -40,108 +41,250 @@ test('bundled music library lists each requested track once with an existing loc
   }
 });
 
-test('mini-player exposes an explicit play control for the currently selected bundled track', () => {
-  assert.match(html, /id="play-selected"/);
-  assert.match(playerScript, /getElementById\('play-selected'\)\.addEventListener\('click'/);
-  assert.match(playerScript, /launchStop\.textContent = localTrackActive \? 'ARRÊTER' : 'LANCER'/);
-  assert.match(playerScript, /isLocalPlayback\(\) && localTrackActive[\s\S]{0,240}audio\.pause\(\)/);
-  assert.match(playerCss, /#toggle\s*\{[^}]*display:\s*grid;[^}]*visibility:\s*visible;/u);
-  assert.match(playerCss, /#toggle\s*\{[^}]*color:\s*var\(--ink\);[^}]*background:\s*#f3f5f6;/u);
-  assert.match(html, /<audio id="library-audio"/);
+test('the player has one fixed size, keeps Capri above the card and carries the two window buttons', () => {
+  // The window itself: one size, and nothing that could change it.
+  assert.match(windowSource, /const WINDOW_SIZE = Object\.freeze\(\{ width: 600, height: 400 \}\)/u);
+  assert.match(windowSource, /resizable:\s*false/u);
+  assert.doesNotMatch(windowSource, /MIN_WINDOW_SIZE/u);
+  assert.doesNotMatch(windowSource, /music-player:resize/u);
+  assert.match(windowSource, /music-player:minimize/u);
+  assert.match(windowSource, /music-player:move/u);
+
+  // Capri is drawn above the card, whose left area she overlaps.
+  assert.match(playerCss, /\.capri\s*\{[^}]*z-index:\s*3;/u);
+  assert.match(playerCss, /\.player\s*\{[^}]*z-index:\s*1;/u);
+
+  // Neither the three move lines nor the old dock glyph: the card's own edges size it.
+  assert.doesNotMatch(playerCss, /\.grip/u);
+  assert.doesNotMatch(html, /id="grip"/u);
+  assert.doesNotMatch(html, /id="dock"/u);
+  assert.doesNotMatch(html, /⤓/u);
+  // No size grip at all: nothing can be pulled, in either direction.
+  assert.doesNotMatch(html, /data-edge=/u);
+  assert.doesNotMatch(html, /id="frame"/u);
+  assert.doesNotMatch(playerCss, /\.rz\b/u);
+  assert.doesNotMatch(playerCss, /cursor:\s*n[se]?-resize/u);
+
+  // The card is the window's title bar: grabbing its background moves the player.
+  assert.match(playerCss, /\.player\s*\{[^}]*-webkit-app-region:\s*no-drag;/u);
+  assert.match(playerScript, /musicPlayerMove/u);
+  assert.match(playerCss, /\.player__controls\s*\{[^}]*-webkit-app-region:\s*no-drag;/u);
+
+  // The minimize button sits left of the close cross, like the buttons of a macOS window.
+  assert.match(html, /id="minimize"[\s\S]{0,240}id="close"/u);
+
+  // Every requested control is present: artwork, progress, loop, like, sources.
+  assert.match(html, /id="art"[^>]*class="player__art"/u);
+  assert.match(playerCss, /\.player__art\s*\{[^}]*width:\s*56px;/u);
+  assert.match(html, /id="progress"[^>]*role="slider"/u);
+  assert.match(html, /id="loop"/u);
+  assert.match(html, /id="heart"/u);
+  assert.match(html, /id="sources-external"/u);
+  assert.match(html, /class="capri__figure"/u);
+  assert.match(playerCss, /animation-play-state:\s*paused/u);
+  assert.match(playerCss, /\.stage\.is-playing \.capri__figure \{ animation-play-state: running; \}/u);
 });
 
-test('renderer fills the integrated library and acknowledges playback only after audio.play resolves', async () => {
+test('the renderer plays bundled sounds, drives progress, loop, likes and the sounds list', async () => {
   class Element {
-    constructor(id = '') { this.id = id; this.children = []; this.listeners = {}; this.textContent = ''; this.value = ''; this.paused = true; this.currentTime = 0; this.duration = 180; this.error = null; }
-    append(child) { this.children.push(child); }
-    replaceChildren(...children) { this.children = children; }
-    addEventListener(name, listener) { this.listeners[name] = listener; }
-    removeAttribute(name) { delete this[name]; }
+    constructor(tag = 'div', id = '') {
+      this.tag = tag;
+      this.id = id;
+      this.children = [];
+      this.listeners = {};
+      this.attributes = {};
+      this.textContent = '';
+      this.className = '';
+      this.disabled = false;
+      this.hidden = false;
+      this.paused = true;
+      this.currentTime = 0;
+      this.duration = 180;
+      this.error = null;
+      this.dataset = {};
+      const classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach((name) => classes.add(name)),
+        remove: (...names) => names.forEach((name) => classes.delete(name)),
+        contains: (name) => classes.has(name),
+        toggle: (name, force) => {
+          const on = force === undefined ? !classes.has(name) : Boolean(force);
+          if (on) classes.add(name); else classes.delete(name);
+          return on;
+        },
+      };
+    }
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = nodes; }
+    addEventListener(name, listener) { (this.listeners[name] ||= []).push(listener); }
+    async click() { for (const listener of this.listeners.click || []) await listener({ preventDefault() {}, stopPropagation() {}, target: this }); }
+    removeAttribute(name) { delete this.attributes[name]; }
+    setAttribute(name, value) { this.attributes[name] = String(value); }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    setPointerCapture() {}
+    getBoundingClientRect() { return { left: 0, width: 100, top: 0, height: 16 }; }
     load() {}
-    async play() { this.playCount = (this.playCount || 0) + 1; this.paused = false; this.currentSrc = this.src; this.listeners.play?.(); return undefined; }
-    pause() { this.paused = true; this.listeners.pause?.(); }
-    get options() { return this.children.flatMap((group) => group.children || []); }
-    setAttribute(name, value) { this[name] = value; }
-    classList = { toggle() {} };
+    async play() {
+      this.playCount = (this.playCount || 0) + 1;
+      this.paused = false;
+      this.currentSrc = this.src;
+      for (const listener of this.listeners.play || []) await listener();
+      return undefined;
+    }
+    pause() {
+      this.paused = true;
+      for (const listener of this.listeners.pause || []) listener();
+    }
   }
-  const ids = ['track', 'local-tracks', 'mode-tracks', 'detected-tracks', 'service', 'title', 'artist', 'progress', 'current', 'duration', 'playback-state', 'media-tabs', 'library-audio', 'toggle', 'play-selected', 'previous', 'next', 'heart', 'close'];
-  const elements = Object.fromEntries(ids.map((id) => [id, new Element(id)]));
-  elements.track.children = [elements['local-tracks'], elements['mode-tracks'], elements['detected-tracks']];
-  const image = new Element('art');
+
+  const ids = [
+    'stage', 'capri', 'title', 'artist', 'art', 'progress', 'fill', 'knob', 'current', 'duration', 'notice',
+    'library-audio', 'sources', 'sources-capri', 'sources-external', 'toggle', 'heart', 'loop', 'library',
+    'previous', 'next', 'close', 'minimize', 'card', 'sources-close', 'sources-refresh',
+  ];
+  const elements = Object.fromEntries(ids.map((id) => [id, new Element('div', id)]));
+  elements.sources.hidden = true;
+  elements['library-audio'].duration = 180;
+
   const events = {};
   const acknowledgements = [];
-  let externalMediaCalls = 0;
-  const window = {
-    CapriMusicLibrary: library,
-    host: {
-      isDev: true,
-      musicPlayerLibrary: async () => ({ ok: true, tracks: [...library, {
-        id: 'music-jazz__track-one', title: 'Side Street', artist: 'Demo Artist', album: null,
-        artwork: null, src: 'capri://music/music-jazz__track-one', mode: 'Jazz collection',
-      }] }),
-      musicPlayerReady: async (result) => ({ ok: result.ok }),
-      musicPlayerSessions: async () => ({ ok: true, sessions: [] }),
-      musicPlayerMedia: async () => { externalMediaCalls += 1; return { ok: false, error: 'Aucun lecteur externe.' }; },
-      musicPlayerLocalResult: async (result) => { acknowledgements.push(result); return { ok: true }; },
+  const savedPrefs = [];
+  const moves = [];
+  let minimized = 0;
+  const prefs = { loop: false, liked: ['local:this-fffire'] };
+  const host = {
+    isDev: true,
+    musicPlayerLibrary: async () => ({ ok: true, tracks: [...library, {
+      id: 'music-jazz__track-one', title: 'Side Street', artist: 'Demo Artist', album: null,
+      artwork: null, src: 'capri://music/music-jazz__track-one', mode: 'Jazz collection',
+    }] }),
+    musicPlayerReady: async (result) => ({ ok: result.ok }),
+    musicPlayerSessions: async () => ({
+      ok: true,
+      sessions: [{
+        id: 'spotify-native', service: 'spotify', app: 'Spotify', title: 'Running Up That Hill',
+        artist: 'Kate Bush', album: null, status: 'playing', playing: true,
+        duration: 300, position: 30, artwork: null, canSeek: true, canRepeat: false,
+      }],
+    }),
+    musicPlayerMedia: async () => ({ ok: false, error: 'Aucun lecteur externe.' }),
+    musicPlayerLocalResult: async (result) => { acknowledgements.push(result); return { ok: true }; },
+    musicPlayerPrefs: async () => ({ ok: true, ...prefs }),
+    musicPlayerSetPref: async (patch) => {
+      savedPrefs.push(patch);
+      if (typeof patch.loop === 'boolean') prefs.loop = patch.loop;
+      if (Array.isArray(patch.liked)) prefs.liked = patch.liked;
+      return { ok: true, ...prefs };
     },
-    addEventListener: (name, listener) => { events[name] = listener; },
+    musicPlayerSeek: async () => ({ ok: true }),
+    musicPlayerRepeat: async () => ({ ok: true }),
+    musicPlayerMinimize: async () => { minimized += 1; return { ok: true }; },
+    musicPlayerMove: async (position) => { moves.push({ ...position }); return { ok: true }; },
   };
+  const documentVars = {};
   const document = {
+    documentElement: { style: { setProperty: (name, value) => { documentVars[name] = value; } } },
+    hidden: false,
     getElementById: (id) => elements[id] || null,
-    querySelector: (selector) => selector === '.player__art' ? image : null,
+    addEventListener() {},
     createElement: (tag) => new Element(tag),
   };
-  const context = { window, document, console, setInterval: () => 1, clearInterval() {}, setTimeout, clearTimeout, Number, String, Math, Object, Array, Promise };
-  const instrumentedPlayerScript = playerScript.replace(
-    'function render() {',
-    'window.__forcePlaybackFlagStale = () => { localPlayback = false; };\nfunction render() {'
-  );
-  assert.notEqual(instrumentedPlayerScript, playerScript, 'the test can exercise stale renderer state');
-  vm.runInNewContext(instrumentedPlayerScript, context, { filename: 'music-player.js' });
+  const window = {
+    CapriMusicLibrary: library,
+    host,
+    innerWidth: 600,
+    innerHeight: 400,
+    screenX: 60,
+    screenY: 40,
+    addEventListener: (name, listener) => { events[name] = listener; },
+  };
+  const context = {
+    window, document, console, Number, String, Math, Object, Array, Promise, Set, Boolean, JSON,
+    setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {},
+  };
+  vm.runInNewContext(playerScript, context, { filename: 'music-player.js' });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(elements['local-tracks'].children.length, 5);
-  assert.equal(elements.track.options.length, 6);
-  assert.equal(elements['mode-tracks'].children.length, 1);
-  assert.ok(elements.track.options.every((option) => option.value));
-
-  elements.track.value = `local:${library[0].id}`;
-  await elements.toggle.listeners.click();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(elements['library-audio'].playCount, 1, 'play starts the selected bundled track before checking external players');
-  assert.match(elements['library-audio'].src, /I%20Really%20Want%20to%20Stay%20at%20Your%20House\.mp3$/u);
-  assert.equal(externalMediaCalls, 0);
 
-  await events['capri:music-local-play']({ detail: { id: 'this-fffire', requestId: 'request-1' } });
-  assert.equal(elements['library-audio'].playCount, 2);
+  // The catalog: five bundled sounds plus the active music mode.
+  const rowButtons = (container) => container.children
+    .flatMap((row) => row.children || [])
+    .filter((child) => child.tag === 'button');
+  assert.equal(elements['sources-capri'].children.length, 6);
+  assert.equal(rowButtons(elements['sources-capri']).length, 6);
+  assert.ok(elements['sources-external'].children.length >= 1, 'the open Spotify session is listed');
+
+  // The Spotify session is shown, and Spotify allows neither a Capri favourite nor repeat
+  // here: both buttons are disabled rather than pretending.
+  assert.equal(elements.heart.disabled, true, 'an external reader cannot be liked from Capri');
+  assert.equal(elements.loop.disabled, true, 'this reader does not expose repeat');
+  assert.match(elements.heart.getAttribute('aria-label'), /ne permet pas d’aimer/u);
+
+  // The sounds panel opens from the library button.
+  await elements.library.click();
+  assert.equal(elements.sources.hidden, false);
+  assert.equal(elements.library.getAttribute('aria-expanded'), 'true');
+
+  // Playing a bundled sound from that list.
+  const thisFffire = elements['sources-capri'].children[2];
+  await thisFffire.children[1].click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(elements['library-audio'].playCount, 1);
   assert.match(elements['library-audio'].src, /This%20Fffire\.mp3$/u);
   assert.equal(elements.title.textContent, 'This Fffire');
   assert.equal(elements.artist.textContent, 'Franz Ferdinand');
-  assert.equal(acknowledgements[0].ok, true);
-  assert.equal(acknowledgements[0].requestId, 'request-1');
-  assert.equal(elements.toggle.hidden, false);
-  assert.equal(elements.toggle.textContent, 'Ⅱ');
-  assert.equal(elements['play-selected'].textContent, 'ARRÊTER');
+  assert.equal(elements.heart.disabled, false, 'a Capri sound can be liked');
+  assert.equal(elements.loop.disabled, false, 'a Capri sound can be repeated');
+  assert.equal(elements.toggle.textContent, '❚❚');
+  assert.equal(elements.stage.classList.contains('is-playing'), true, 'Capri dances only while a sound plays');
 
-  window.__forcePlaybackFlagStale();
-  await elements.toggle.listeners.click();
-  assert.equal(elements.toggle.hidden, false, 'the play/pause control remains visible while paused');
-  assert.equal(elements.toggle.textContent, '▶');
-  assert.equal(externalMediaCalls, 0, 'integrated audio is never routed to an external media adapter');
-  assert.equal(elements['play-selected'].textContent, 'ARRÊTER', 'stop remains available while the selected song is paused');
-  await elements.toggle.listeners.click();
-  assert.equal(elements.toggle.textContent, 'Ⅱ');
-  elements['play-selected'].listeners.click();
+  // Pause and resume.
+  await elements.toggle.click();
   assert.equal(elements['library-audio'].paused, true);
-  assert.equal(elements['library-audio'].currentTime, 0);
-  assert.equal(elements['play-selected'].textContent, 'LANCER');
-  assert.equal(elements['playback-state'].textContent, 'ARRÊTÉ');
-  assert.equal(elements.toggle.hidden, false);
-  assert.equal(elements.toggle.textContent, '▶');
+  assert.equal(elements.stage.classList.contains('is-playing'), false);
+  await elements.toggle.click();
+  assert.equal(elements.stage.classList.contains('is-playing'), true);
 
-  elements.track.value = 'local:music-jazz__track-one';
-  await elements.track.listeners.change();
-  assert.equal(elements['library-audio'].src, 'capri://music/music-jazz__track-one');
-  assert.equal(elements.title.textContent, 'Side Street');
-  assert.equal(elements.artist.textContent, 'Demo Artist');
-  assert.equal(elements['library-audio'].playCount, 4);
+  // The like is already stored for this sound: clicking removes it and persists the change.
+  assert.equal(elements.heart.classList.contains('is-liked'), true);
+  await elements.heart.click();
+  assert.deepEqual([...savedPrefs.at(-1).liked], []);
+  assert.equal(elements.heart.classList.contains('is-liked'), false);
+
+  // Loop is persisted and restarts the sound at its end.
+  await elements.loop.click();
+  assert.equal(savedPrefs.at(-1).loop, true);
+  assert.equal(elements.loop.getAttribute('aria-pressed'), 'true');
+  const playsBeforeLoop = elements['library-audio'].playCount;
+  for (const listener of elements['library-audio'].listeners.ended || []) await listener();
+  assert.equal(elements['library-audio'].currentTime, 0);
+  assert.equal(elements['library-audio'].playCount, playsBeforeLoop + 1);
+
+  // Dragging the progress bar moves the local audio.
+  elements['library-audio'].duration = 200;
+  for (const listener of elements.progress.listeners.pointerdown || []) listener({ clientX: 50, pointerId: 1 });
+  for (const listener of elements.progress.listeners.pointerup || []) await listener({ clientX: 50, pointerId: 1 });
+  assert.equal(elements['library-audio'].currentTime, 100);
+  assert.equal(documentVars['--progress'], '50.00%');
+
+  // The window button asks the main process to tuck the card into the Dock.
+  await elements.minimize.click();
+  assert.equal(minimized, 1);
+
+  // Grabbing the card's background moves the window.
+  for (const listener of elements.card.listeners.pointerdown || []) {
+    listener({ target: {}, screenX: 200, screenY: 120, pointerId: 2, button: 0, preventDefault() {} });
+  }
+  for (const listener of elements.card.listeners.pointermove || []) listener({ screenX: 250, screenY: 150 });
+  for (const listener of elements.card.listeners.pointerup || []) listener({ screenX: 250, screenY: 150 });
+  assert.deepEqual(moves.at(-1), { x: 110, y: 70 });
+
+  // A chat request still dispatches through the trusted event and is acknowledged.
+  await events['capri:music-local-play']({ detail: { id: 'ready-for-tomorrow', requestId: 'request-9' } });
+  assert.equal(elements.title.textContent, "Who's Ready for Tomorrow");
+  const ack = acknowledgements.at(-1);
+  assert.equal(ack.id, 'ready-for-tomorrow');
+  assert.equal(ack.requestId, 'request-9');
+  assert.equal(ack.ok, true);
+  assert.equal(ack.error, '');
 });

@@ -39,7 +39,9 @@ capri-desktop/
 │   │   ├── data-mods.js     Validated local palette/accessory mods and saved-version history
 │   │   ├── chess-game.js    Chess rules, SAN and in-memory position snapshots
 │   │   ├── chess-window.js  Chess window, guarded commands and state publication
-│   │   ├── music-player.js Mini-player window, local-track requests and playback IPC
+│   │   ├── music-player.js Fixed-size mini-player window, local-track requests and playback IPC
+│   │   ├── music-control.js Shared media controller and platform reader adapters
+│   │   ├── browser-media.js  Safari/Chrome/Edge/Brave/Vivaldi tab reader for music sites (macOS)
 │   │   ├── config.js        Persistent user configuration
 │   │   ├── structured-memory.js  Structured local memory store
 │   │   ├── privacy-tools.js Local Markdown import/export, inventory, retention and purge
@@ -169,6 +171,20 @@ its sender-validated preload IPC, then signals readiness before Main dispatches 
 The selector is populated from that catalog, and playback acknowledgements are returned only after
 the audio element's `play()` promise resolves; asynchronous audio errors update the visible player
 state without changing the catalog or accepting arbitrary file paths.
+
+The card is a fixed 600×400 window with no resize channel in either direction: it is opened at that
+size, Main exposes no size request, and only dragging its background moves it. The heart and repeat
+buttons are disabled when the current reader cannot honour them — a favourite is Capri's own list,
+so it is limited to bundled/local tracks, and repeat needs a reader that exposes it. Starting Capri
+never opens the card by itself: with **Ouvrir automatiquement le mini lecteur de musique** enabled,
+a playing session must be confirmed at startup (and again when a track starts) before it appears.
+
+Web playback is read from the user's own browser instead of a Capri-hosted page.
+`browser-media.js` lists the tabs of a running Safari, Chrome, Edge, Brave or Vivaldi through
+AppleScript, keeps only allowlisted music hosts, and probes the page's Media Session metadata and
+media element. Play/pause and seeking act on that same element. A tab whose page refuses the
+browser's Apple Events JavaScript setting is listed read-only, with its title and the reason, rather
+than being driven.
 
 ### Page and document translation
 
