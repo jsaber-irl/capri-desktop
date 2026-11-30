@@ -39,6 +39,7 @@ capri-desktop/
 │   │   ├── data-mods.js     Validated local palette/accessory mods and saved-version history
 │   │   ├── chess-game.js    Chess rules, SAN and in-memory position snapshots
 │   │   ├── chess-window.js  Chess window, guarded commands and state publication
+│   │   ├── games-window.js  Local game windows, reaction allowlist and column-move delivery
 │   │   ├── music-player.js Fixed-size mini-player window, local-track requests and playback IPC
 │   │   ├── music-control.js Shared media controller and platform reader adapters
 │   │   ├── browser-media.js  Safari/Chrome/Edge/Brave/Vivaldi tab reader for music sites (macOS)
@@ -85,10 +86,10 @@ capri-desktop/
 │   │   │   ├── ring*.js     Circular menu and its UI
 │   │   │   └── panel.js     Chat, status, and notification panel
 │   │   ├── styles/          Overlay, menu, and dedicated-window styles
-│   │   ├── games/           Standalone tic-tac-toe and 2048 game logic
+│   │   ├── games/           Standalone tic-tac-toe, Connect Four and 2048 game logic
 │   │   ├── index.html       Main overlay document
 │   │   ├── chess.html / chess-ui.js / chess.css  Chess board, history navigation and orientation
-│   │   ├── game.html / game.js / game.css        Tic-tac-toe and 2048 game windows
+│   │   ├── game.html / game.js / game.css        Tic-tac-toe, Connect Four and 2048 game windows
 │   │   ├── computer-control.html / .js / .css     Compact live preview, target proposal, and control panel
 │   │   ├── computer-confirm.html / .js / .css     Lower-right allow/refuse prompt for a pending click
 │   │   ├── computer-cursor.html / .css             Transparent click-through cursor overlay
@@ -260,10 +261,13 @@ System-tray configuration controls are grouped beneath General settings without 
 underlying config keys.
 
 `games-window.js` opens independent, work-area-bounded windows for allowlisted game IDs.
-`renderer/games/` contains standalone logic for tic-tac-toe and 2048; `renderer/game.js` provides
-their localized UI, delayed tic-tac-toe response, cancels its timer on reset/page close, and reports
-2048's target and no-moves outcomes. `games-preload.js` exposes a close request and allowlisted
-reaction requests that Main forwards to the overlay. The separate chess service records SAN and
+`renderer/games/` contains standalone logic for tic-tac-toe, Connect Four and 2048; `renderer/game.js`
+provides their localized UI, delayed tic-tac-toe and Connect Four responses, cancels its timer on
+reset/page close, and reports 2048's target and no-moves outcomes. Connect Four keeps its grid in
+that renderer: a column named in chat or during a call is bounded by Main to 1–7, delivered to the
+open game window through sender-checked preload IPC, and the window reports whether it applied the
+move. `games-preload.js` exposes a close request and allowlisted reaction requests that Main
+forwards to the overlay. The separate chess service records SAN and
 position snapshots; it also supports either player color and a local opening move when Capri plays
 White. `chess-ui.js` renders the move list, read-only position navigation, and visual board rotation
 without changing the live game position. Chess reactions are derived from validated game results.

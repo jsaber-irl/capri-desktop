@@ -73,8 +73,12 @@ the feature off unless needed.
 Chess history is held in the in-memory game service and sent to the trusted chess renderer; browsing
 old positions is read-only and does not issue a move command. The existing chess opponent may send
 the current FEN position to Lichess Cloud Eval over HTTPS for a move suggestion, then uses local
-search when the service is unavailable. Tic-tac-toe and 2048 logic runs locally in their own
-renderer, without monitoring other applications or contacting a game service.
+search when the service is unavailable. Tic-tac-toe, Connect Four and 2048 logic runs locally in
+their own renderer, without monitoring other applications or contacting a game service. Connect Four
+also accepts a column asked in chat or during a call: the request must come from the trusted
+overlay, is bounded to 1–7, and reaches only the open Connect Four window through sender-checked
+preload IPC. That window stays the owner of the grid and reports whether it applied the move; a
+full column, a finished game, or a reply still being considered is refused rather than written.
 
 Bundled music is served from Capri's local application assets. Chat and voice-call song requests
 match titles from the fixed `music-library.js` catalog and send only a catalog ID through preload.

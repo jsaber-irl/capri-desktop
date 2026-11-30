@@ -1765,6 +1765,7 @@ const more = {
     root.append(buttons(
       button(c.lang === 'en' ? 'Chess' : c.lang === 'ru' ? 'Шахматы' : 'Échecs', () => { c.hide(); c.host.chessStart?.(); }),
       button(c.lang === 'en' ? 'Tic-tac-toe' : c.lang === 'ru' ? 'Крестики-нолики' : 'Morpion', () => { c.hide(); c.host.openLocalGame?.('tic-tac-toe'); }),
+      button(c.lang === 'en' ? 'Connect Four' : c.lang === 'ru' ? 'Четыре в ряд' : 'Puissance 4', () => { c.hide(); c.host.openLocalGame?.('connect-four'); }),
       button('2048', () => { c.hide(); c.host.openLocalGame?.('2048'); }),
     ));
     root.append(buttons(

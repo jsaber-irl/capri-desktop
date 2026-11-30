@@ -367,6 +367,47 @@ test('chess requests from French and English chat are routed to the shared game 
   assert.deepEqual(chat.asked('Let’s play chess.'), { kind: 'chess' });
 });
 
+test('connect four requests open the local grid instead of being read as chess', async () => {
+  const { Chat } = await load('chat.js');
+  const chat = Object.assign(Object.create(Chat.prototype), { hands: null, askedToClose: () => null, mediaAsked: Chat.prototype.mediaAsked, life: { media: { playing: false } } });
+  assert.deepEqual(chat.asked('Capri, jouons au Puissance 4.'), { kind: 'connect4' });
+  assert.deepEqual(chat.asked('Let’s play Connect Four.'), { kind: 'connect4' });
+  assert.deepEqual(chat.asked('Сыграем в четыре в ряд ?'), { kind: 'connect4' });
+});
+
+test('a column named in chat, or a bare number during a call, is read as a connect four move', async () => {
+  const { Chat } = await load('chat.js');
+  const speech = { callMode: false };
+  const chat = Object.assign(Object.create(Chat.prototype), { hands: null, askedToClose: () => null, mediaAsked: Chat.prototype.mediaAsked, life: { media: { playing: false } }, speech });
+  assert.deepEqual(chat.asked('Joue en colonne 4.'), { kind: 'connect4Move', column: 4 });
+  assert.deepEqual(chat.asked('column four'), { kind: 'connect4Move', column: 4 });
+  assert.deepEqual(chat.asked('colonne numéro 7'), { kind: 'connect4Move', column: 7 });
+  assert.deepEqual(chat.asked('столбец четыре'), { kind: 'connect4Move', column: 4 });
+  assert.equal(chat.asked('colonne 10'), null, 'a two-digit column is not column 1');
+  assert.equal(chat.asked('4'), null, 'a bare number outside a call is not a move');
+  assert.equal(chat.asked('8'), null);
+  speech.callMode = true;
+  assert.deepEqual(chat.asked('4'), { kind: 'connect4Move', column: 4, bare: true });
+  assert.deepEqual(chat.asked('sept'), { kind: 'connect4Move', column: 7, bare: true });
+  assert.equal(chat.asked('Bonjour Capri'), null);
+});
+
+test('the connect four handler plays, reports a full column, and ignores a bare number without a grid', async () => {
+  const { Chat } = await load('chat.js');
+  const run = (asked, host) => Chat.prototype.doNow.call({ t: {}, brain: { lang: 'fr', custom: {} }, host }, asked);
+  let played = 0;
+  const open = { connect4Open: async () => true, connect4Move: async () => { played += 1; return { ok: true }; } };
+  assert.deepEqual(await run({ kind: 'connect4Move', column: 4 }, open), { line: 'Jeton lâché en colonne 4.', face: 'smug' });
+  assert.equal(played, 1);
+  const full = await run({ kind: 'connect4Move', column: 6 }, { connect4Open: async () => true, connect4Move: async () => ({ ok: false, error: 'full' }) });
+  assert.equal(full.line, 'La colonne 6 est pleine.');
+  const closed = { connect4Open: async () => false, connect4Move: async () => ({ ok: false, error: 'not-open' }) };
+  assert.match((await run({ kind: 'connect4Move', column: 4 }, closed)).line, /n’est pas ouverte/);
+  const untouched = { connect4Open: async () => false, connect4Move: async () => { throw new Error('must not play'); } };
+  assert.equal(await run({ kind: 'connect4Move', column: 4, bare: true }, untouched), null, 'a bare number without a grid is ordinary talk');
+  assert.equal(played, 1);
+});
+
 test('local file and folder requests are routed to the safe open path action', async () => {
   const { Chat } = await load('chat.js');
   const chat = Object.assign(Object.create(Chat.prototype), { hands: null, askedToClose: () => null, mediaAsked: Chat.prototype.mediaAsked, life: { media: { playing: false } } });
@@ -467,6 +508,41 @@ test('what you say with your voice while she is still answering is sent once she
   chat.sayLater();
   await new Promise((r) => setTimeout(r, 760));
   assert.deepEqual(sent, ['раз', 'два три']);
+});
+
+test('a bare number without an open grid goes through the call pipeline to the model answer', async () => {
+  const { Chat } = await load('chat.js');
+  const streamed = [];
+  const spoken = [];
+  let moves = 0;
+  let request = null;
+  const chat = Object.assign(Object.create(Chat.prototype), {
+    open: true, turn: 0, answer: '', shown: '', history: [], later: '',
+    hands: null, askedToClose: () => null, mediaAsked: Chat.prototype.mediaAsked, life: { media: { playing: false } },
+    brain: { lang: 'fr', custom: {}, t: { chat: {} } },
+    speech: { callMode: true, stop() {}, say: (line) => spoken.push(line) },
+    capri: { pulse() {}, react() {} },
+    panel: {
+      setChatBusy() {}, setActions() {}, chatTurn() {}, setFace() {}, thinking() {}, clearThinking() {},
+      stream: (line) => streamed.push(line),
+    },
+    host: {
+      chatSend: async (asked) => { request = asked; return { ok: true, text: 'Quatre quoi ?' }; },
+      chatRemember() {}, openApps: async () => [],
+      connect4Open: async () => false,
+      connect4Move: async () => { moves += 1; return { ok: false, error: 'not-open' }; },
+    },
+    startThinking() {}, stopThinking() {}, persona: () => 'system',
+  });
+  await chat.send('4');
+  await new Promise((resolve) => setTimeout(resolve, 0)); // (the action state is cleared once the answer is done)
+  assert.ok(request, 'the message reached the model');
+  assert.deepEqual(request.messages.at(-1), { role: 'user', content: '4' });
+  assert.deepEqual(streamed, ['Quatre quoi ?']);
+  assert.ok(!streamed.some((line) => /Puissance 4/.test(line)), 'no Connect Four error is shown');
+  assert.equal(spoken.at(-1), 'Quatre quoi ?');
+  assert.equal(moves, 0, 'no move is attempted without a grid');
+  assert.equal(chat.actionTurn, false, 'the pending action state is cleared');
 });
 
 test('the first real chat stream chunk informs the satellite wait manager immediately', async () => {

@@ -7,9 +7,9 @@ const boardEl = document.getElementById('board');
 const message = document.getElementById('message');
 const title = document.getElementById('game-title');
 const copy = {
-  fr: { ttt: 'Morpion contre Capri', your: 'À toi : X · Capri : O', think: 'Capri réfléchit…', draw: 'Égalité. Nouvelle partie ?', youWin: 'Partie terminée : tu as gagné.', capriWin: 'Partie terminée : Capri a gagné.', blocked: 'Capri réfléchit…', threat: 'Capri réfléchit…', thinking: 'Capri réfléchit…', gameOver: 'Plus de coup possible. Nouvelle partie ?', won2048: '2048 atteint.', canContinue: 'Tu peux continuer.', bigMerge: 'Déplacement effectué.', highTile: 'Déplacement effectué.', restart: 'Nouvelle partie', close: 'Fermer le jeu', keyHelp: 'Flèches ou glissement · Échap ferme cette fenêtre.' },
-  en: { ttt: 'Tic-tac-toe vs Capri', your: 'Your turn: X · Capri: O', think: 'Capri is thinking…', draw: 'Draw. Start a new game?', youWin: 'Game over: you won.', capriWin: 'Game over: Capri won.', blocked: 'Capri is thinking…', threat: 'Capri is thinking…', thinking: 'Capri is thinking…', gameOver: 'No moves left. Start a new game?', won2048: '2048 reached.', canContinue: 'You can keep playing.', bigMerge: 'Move complete.', highTile: 'Move complete.', restart: 'New game', close: 'Close game', keyHelp: 'Arrow keys or swipe · Escape closes this window.' },
-  ru: { ttt: 'Крестики-нолики с Capri', your: 'Твой ход: X · Capri: O', think: 'Capri думает…', draw: 'Ничья. Начать заново?', youWin: 'Игра окончена: ты победил.', capriWin: 'Игра окончена: победила Capri.', blocked: 'Capri думает…', threat: 'Capri думает…', thinking: 'Capri думает…', gameOver: 'Ходов больше нет. Начать заново?', won2048: 'Достигнуто 2048.', canContinue: 'Можно продолжать.', bigMerge: 'Ход завершён.', highTile: 'Ход завершён.', restart: 'Новая игра', close: 'Закрыть игру', keyHelp: 'Стрелки или свайп · Escape закрывает это окно.' },
+  fr: { ttt: 'Morpion contre Capri', your: 'À toi : X · Capri : O', think: 'Capri réfléchit…', draw: 'Égalité. Nouvelle partie ?', youWin: 'Partie terminée : tu as gagné.', capriWin: 'Partie terminée : Capri a gagné.', blocked: 'Capri réfléchit…', threat: 'Capri réfléchit…', thinking: 'Capri réfléchit…', gameOver: 'Plus de coup possible. Nouvelle partie ?', won2048: '2048 atteint.', canContinue: 'Tu peux continuer.', bigMerge: 'Déplacement effectué.', highTile: 'Déplacement effectué.', restart: 'Nouvelle partie', close: 'Fermer le jeu', keyHelp: 'Flèches ou glissement · Échap ferme cette fenêtre.', c4: 'Puissance 4 contre Capri', c4your: 'À toi : rouge · Capri : jaune', c4help: 'Clique une colonne pour lâcher un jeton · Échap ferme cette fenêtre.' },
+  en: { ttt: 'Tic-tac-toe vs Capri', your: 'Your turn: X · Capri: O', think: 'Capri is thinking…', draw: 'Draw. Start a new game?', youWin: 'Game over: you won.', capriWin: 'Game over: Capri won.', blocked: 'Capri is thinking…', threat: 'Capri is thinking…', thinking: 'Capri is thinking…', gameOver: 'No moves left. Start a new game?', won2048: '2048 reached.', canContinue: 'You can keep playing.', bigMerge: 'Move complete.', highTile: 'Move complete.', restart: 'New game', close: 'Close game', keyHelp: 'Arrow keys or swipe · Escape closes this window.', c4: 'Connect Four vs Capri', c4your: 'Your turn: red · Capri: yellow', c4help: 'Click a column to drop a token · Escape closes this window.' },
+  ru: { ttt: 'Крестики-нолики с Capri', your: 'Твой ход: X · Capri: O', think: 'Capri думает…', draw: 'Ничья. Начать заново?', youWin: 'Игра окончена: ты победил.', capriWin: 'Игра окончена: победила Capri.', blocked: 'Capri думает…', threat: 'Capri думает…', thinking: 'Capri думает…', gameOver: 'Ходов больше нет. Начать заново?', won2048: 'Достигнуто 2048.', canContinue: 'Можно продолжать.', bigMerge: 'Ход завершён.', highTile: 'Ход завершён.', restart: 'Новая игра', close: 'Закрыть игру', keyHelp: 'Стрелки или свайп · Escape закрывает это окно.', c4: 'Четыре в ряд с Capri', c4your: 'Твой ход: красный · Capri: жёлтый', c4help: 'Нажми на столбец, чтобы бросить фишку · Escape закрывает окно.' },
 };
 const t = copy[lang];
 let state;
@@ -44,6 +44,28 @@ function draw() {
     });
     if (!message.textContent) message.textContent = thinking ? pick('think') : state.over ? outcomeLine(state.over) : t.your;
     document.body.classList.toggle('is-thinking', thinking);
+    return;
+  }
+  if (id === 'connect-four') {
+    boardEl.className = 'connect4';
+    for (let columnIndex = 0; columnIndex < ConnectFour.COLS; columnIndex += 1) {
+      const column = document.createElement('button');
+      column.type = 'button';
+      column.className = 'c4col';
+      column.disabled = Boolean(state.over) || thinking || ConnectFour.columnFull(state.board, columnIndex);
+      column.setAttribute('aria-label', `${lang === 'fr' ? 'Colonne' : lang === 'ru' ? 'Столбец' : 'Column'} ${columnIndex + 1}`);
+      column.addEventListener('click', () => playConnect4(columnIndex));
+      for (let rowIndex = 0; rowIndex < ConnectFour.ROWS; rowIndex += 1) {
+        const mark = state.board[ConnectFour.index(rowIndex, columnIndex)];
+        const cell = document.createElement('span');
+        cell.className = `c4cell${mark ? ` is-${mark}` : ''}`;
+        cell.setAttribute('aria-hidden', 'true');
+        column.append(cell);
+      }
+      boardEl.append(column);
+    }
+    document.body.classList.toggle('is-thinking', thinking);
+    if (!message.textContent) message.textContent = thinking ? pick('thinking') : state.over ? c4Line(state.over) : t.c4your;
     return;
   }
   boardEl.className = 'grid2048';
@@ -99,6 +121,44 @@ function playTicTacToe(index) {
   }, 360 + Math.floor(Math.random() * 180));
 }
 
+const c4Line = (outcome) => pick(outcome === 'draw' ? 'draw' : outcome === 'user' ? 'youWin' : 'capriWin');
+const c4Event = (outcome) => outcome === 'draw' ? 'draw' : outcome === 'user' ? 'user-win' : 'capri-win';
+
+// The one place a Connect Four move is accepted, whether it is clicked or asked in chat/a call.
+// Returns 'ok', or why the move was refused, which the chat reads back to you.
+function playConnect4(columnIndex) {
+  if (!Number.isInteger(columnIndex) || columnIndex < 0 || columnIndex >= ConnectFour.COLS) return 'bad-column';
+  if (gameClosing) return 'closed';
+  if (state.over) return 'over';
+  if (thinking) return 'thinking';
+  if (ConnectFour.columnFull(state.board, columnIndex)) return 'full';
+  state = ConnectFour.playerMove(state, columnIndex);
+  if (state.over) {
+    report(c4Event(state.over));
+    message.textContent = c4Line(state.over);
+    draw();
+    return 'ok';
+  }
+  if (ConnectFour.winningColumn(state.board, 'user') >= 0) report('threat');
+  message.textContent = pick('thinking');
+  thinking = true;
+  draw();
+  const turn = ++turnId;
+  // The same short pause as tic-tac-toe: Capri looks at the grid before answering.
+  thinkTimer = setTimeout(() => {
+    thinkTimer = null;
+    if (gameClosing || turn !== turnId || !thinking || id !== 'connect-four') return;
+    state = ConnectFour.capriMove(state);
+    thinking = false;
+    if (state.over) {
+      report(c4Event(state.over));
+      message.textContent = c4Line(state.over);
+    } else message.textContent = t.c4your;
+    draw();
+  }, 420 + Math.floor(Math.random() * 220));
+  return 'ok';
+}
+
 function play2048(direction) {
   if (id !== '2048' || ended2048) return;
   const before = state;
@@ -138,7 +198,7 @@ function restart() {
   ended2048 = false;
   winAnnounced = false;
   lastQuip = '';
-  state = id === 'tic-tac-toe' ? TicTacToe.fresh() : Game2048.initial();
+  state = id === 'tic-tac-toe' ? TicTacToe.fresh() : id === 'connect-four' ? ConnectFour.fresh() : Game2048.initial();
   message.textContent = '';
   draw();
 }
@@ -151,7 +211,7 @@ function closeGame() {
   window.gameWindow.close();
 }
 
-title.textContent = id === 'tic-tac-toe' ? t.ttt : '2048';
+title.textContent = id === 'tic-tac-toe' ? t.ttt : id === 'connect-four' ? t.c4 : '2048';
 document.documentElement.lang = lang;
 document.getElementById('restart').textContent = t.restart;
 document.getElementById('close').setAttribute('aria-label', t.close);
@@ -178,6 +238,12 @@ boardEl.addEventListener('touchend', (event) => {
   if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
   play2048(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
 }, { passive: true });
+// A column said in chat or during a call, forwarded by Main to this open window only.
+window.gameWindow.onCommand?.((command) => {
+  if (!command || command.game !== 'connect-four' || id !== 'connect-four') return;
+  const outcome = playConnect4(command.column);
+  window.gameWindow.moveResult?.({ id: command.id, ok: outcome === 'ok', error: outcome });
+});
 window.addEventListener('pagehide', () => {
   gameClosing = true;
   turnId += 1;

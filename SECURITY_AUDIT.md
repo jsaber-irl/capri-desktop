@@ -80,6 +80,10 @@ Local game enhancements keep game state within Capri's game service or dedicated
 history snapshots and SAN are produced locally; the renderer can select a historical snapshot or
 flip its display without mutating the current position. Existing chess move IPC remains sender
 checked. Tic-tac-toe delays only its local opponent move, while 2048 win/loss detection is local.
+Connect Four keeps its grid in that same dedicated renderer. A column asked in chat or during a call
+is accepted only from the trusted overlay, bounded to 1–7, delivered only to the open Connect Four
+window, and the renderer confirms whether it applied the move, so a full column or a finished game
+cannot be played by arbitrary renderer input.
 The existing chess opponent can send a FEN position to the HTTPS Lichess Cloud Eval endpoint for a
 suggested move; it falls back to local search if the request fails. The local game preload now
 allows only bounded reaction identifiers; Main verifies the originating game window and event

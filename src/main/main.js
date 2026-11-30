@@ -1393,6 +1393,7 @@ function buildTray() {
   const localGames = [
     { label: text3('Échecs','Chess','Шахматы'), click: () => chessWindow.show() },
     { label: text3('Morpion contre Capri','Tic-tac-toe vs Capri','Крестики-нолики с Capri'), click: () => gamesWindow.open('tic-tac-toe') },
+    { label: text3('Puissance 4 contre Capri','Connect Four vs Capri','Четыре в ряд с Capri'), click: () => gamesWindow.open('connect-four') },
     { label: '2048', click: () => gamesWindow.open('2048') },
     { type: 'separator' },
     { label: text3('Tableau de dessin…','Drawing board…','Рисование…'), click: () => drawWindow.show() },
@@ -1617,6 +1618,7 @@ function buildTray() {
     { label: text3('Jeux locaux','Local games','Локальные игры'), submenu: [
       { label: text3('Échecs','Chess','Шахматы'), click: () => chessWindow.show() },
       { label: text3('Morpion contre Capri','Tic-tac-toe vs Capri','Крестики-нолики с Capri'), click: () => gamesWindow.open('tic-tac-toe') },
+      { label: text3('Puissance 4 contre Capri','Connect Four vs Capri','Четыре в ряд с Capri'), click: () => gamesWindow.open('connect-four') },
       { label: '2048', click: () => gamesWindow.open('2048') },
     ] },
     { label: text3('Tableau de dessin…','Drawing board…','Рисование…'), click: () => drawWindow.show() },
@@ -2437,6 +2439,8 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.handle('tools:game-open', (event, id) => trustedOverlay(event) ? gamesWindow.open(String(id || '')) : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('games:connect4-open', (event) => trustedOverlay(event) ? gamesWindow.isOpen('connect-four') : false);
+  ipcMain.handle('games:move-connect4', (event, column) => trustedOverlay(event) ? gamesWindow.moveConnect4(column) : { ok: false, error: 'Accès refusé.' });
   ipcMain.on('farewell:done', (event) => {
     if (event.sender === overlay?.webContents) farewell.finish();
   });

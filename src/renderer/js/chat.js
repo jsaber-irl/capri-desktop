@@ -100,6 +100,11 @@ const OPEN_DIRECT_PATH_ASK = /\b(?:open|ouvre|ouvrir|lance|démarre)\b\s+(.+)/iu
 const MUSIC_PLAYER_ASK = /\b(?:open|launch|start|show|ouvre|ouvrir|lance|affiche)\b.*\b(?:(?:mini\s+)?(?:music|musique)\s+(?:player|lecteur)|mini[-\s]?lecteur)\b|\b(?:(?:mini\s+)?(?:music|musique)\s+(?:player|lecteur)|mini[-\s]?lecteur)\b.*\b(?:open|ouvre|lance|affiche)\b/i;
 const TRANSLATION_ASK = /\b(?:translate|traduire|traduis|traduit|traduisez|translation|traduction)\b.*\b(?:file|fichier|document|page|web|site|url)\b|\b(?:file|fichier|document|page|web|site|url)\b.*\b(?:translate|traduire|traduis|traduit|traduisez|translation|traduction)\b/i;
 const CHESS_ASK = /\b(?:play|let'?s play|chess)\b|\b(?:jouons|jouer|partie|échecs|echecs)\b|шахмат/iu;
+const CONNECT4_ASK = /\b(?:puissance[\s-]*(?:4|quatre)|connect[\s-]*(?:4|four))\b|(?:четыре|4)\s+в\s+ряд|соедини\s+четыре/iu;
+const COLUMN_NUMBER = String.raw`(\d|un|une|deux|trois|quatre|cinq|six|sept|one|two|three|four|five|six|seven|один|одну|два|три|четыре|пять|шесть|семь)`;
+const CONNECT4_MOVE = new RegExp(String.raw`(?:colonne|column|столбец|колонк[ауеи])\s*(?:num[eé]ro\s*)?${COLUMN_NUMBER}(?![\p{L}\p{N}])`, 'iu');
+const BARE_COLUMN = new RegExp(String.raw`^\s*(?:capri[,\s]*)?${COLUMN_NUMBER}\s*[.!?]?\s*$`, 'iu');
+const COLUMN_WORDS = Object.freeze({ un: 1, une: 1, one: 1, один: 1, одну: 1, deux: 2, two: 2, два: 2, trois: 3, three: 3, три: 3, quatre: 4, four: 4, четыре: 4, cinq: 5, five: 5, пять: 5, six: 6, шесть: 6, sept: 7, seven: 7, семь: 7 });
 const LATEST_VIDEO_ASK = /\b(?:latest|newest|most recent|last|derni[eè]re|r[eé]cente)\b.*\b(?:video|vid[eé]o)\b|\b(?:video|vid[eé]o)\b.*\b(?:latest|newest|most recent|last|derni[eè]re|r[eé]cente)\b/iu;
 const WEB_SEARCH_ASK = /\b(?:search|look\s+up|find|recherche|rechercher|cherche|trouve)\b.*\b(?:online|on the web|sur internet|en ligne|sur le web)\b/iu;
 const WEB_FACT_ASK = /^\s*(?:capri[,\s]*)?(?:c['’]est\s+qui|qui\s+(?:est|était|sont|étaient)|qu['’]est-ce\s+que|c['’]est\s+quoi|who\s+(?:is|was|are|were)|what\s+(?:is|are|was|were)\s+(?!next\b|there\b|this\b|that\b|it\b)|кто\s+(?:такой|такая|такое|такие)|что\s+такое)\s+(.+?)[?!.]*\s*$/iu;
@@ -720,6 +725,8 @@ export class Chat {
         this.listApps();
         return;
       }
+      // The reading was only tentative (a bare number, no grid): nothing was done, so the model answers.
+      if (!done) this.actionTurn = false;
     }
     // you asked about the screen: she takes a quiet look first, so her answer is about what's really there
     this.screenNow = '';
@@ -856,6 +863,18 @@ export class Chat {
   // What you asked plainly, read off your message (one request, no "and"):
   // { kind: 'media', action } | { kind: 'music', song } | { kind: 'close', name } | { kind: 'open', text }
   // | { kind: 'youtube', song } | { kind: 'findFiles', query } | { kind: 'openSystemFolder', name }
+  // A column said by number ("colonne 4", "column four") or, during a call, the number alone.
+  askedConnect4Move(whole) {
+    const text = whole.length > ASK_MAX ? whole.slice(0, ASK_MAX) : whole;
+    const named = CONNECT4_MOVE.exec(text);
+    const bare = !named && this.speech?.callMode ? BARE_COLUMN.exec(text) : null;
+    const raw = String(named?.[1] || bare?.[1] || '').toLowerCase();
+    const column = /^\d$/.test(raw) ? Number(raw) : COLUMN_WORDS[raw];
+    return Number.isInteger(column) && column >= 1 && column <= 7
+      ? { kind: 'connect4Move', column, ...(bare ? { bare: true } : {}) } // (a bare number is only a column while the grid is open)
+      : null;
+  }
+
   askedOne(whole) {
     const text = whole.length > ASK_MAX ? whole.slice(0, ASK_MAX) : whole; // (a command is a few words: a pasted page is not read for one)
     const count = text.trim().split(/\s+/).length;
@@ -903,6 +922,9 @@ export class Chat {
       const creator = (creatorMatch?.[1] || '').replace(/\b(?:mr\.?\s*beast|mister\s+beast)\b/i, 'MrBeast').trim();
       if (creator) return { kind: 'videoSearch', creator, browser };
     }
+    const columnMove = (this.askedConnect4Move || Chat.prototype.askedConnect4Move).call(this, text);
+    if (columnMove) return columnMove; // (before chess: "jouer en colonne 4" contains "jouer")
+    if (CONNECT4_ASK.test(text)) return { kind: 'connect4' }; // (before chess: "jouons" is in both)
     if (CHESS_ASK.test(text)) return { kind: 'chess' };
     if (SCREENSHOT_ASK.test(text)) return { kind: 'screenshot' };
     const computerTarget = COMPUTER_CLICK_ASK.exec(text)?.[1]?.trim();
@@ -1187,6 +1209,25 @@ export class Chat {
       const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
       if (!result?.ok) return { line: result?.error || (fr ? 'Je n’ai pas pu ouvrir la partie d’échecs.' : ru ? 'Не удалось открыть шахматную партию.' : 'I could not open the chess game.'), face: 'aside' };
       return { line: fr ? 'L’échiquier est prêt. Tu joues les blancs ; les coups sont aussi disponibles dans le terminal Capri.' : ru ? 'Шахматная доска готова. Ты играешь белыми; ходы доступны и в терминале Capri.' : 'The board is ready. You play White; moves are also available in the Capri terminal.', face: 'smug' };
+    }
+    if (asked.kind === 'connect4Move') {
+      if (asked.bare && !(await this.host.connect4Open?.())) return null; // ordinary talk, not a move
+      const result = await this.host.connect4Move?.(asked.column);
+      const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
+      if (result?.ok) return { line: fr ? `Jeton lâché en colonne ${asked.column}.` : ru ? `Фишка брошена в столбец ${asked.column}.` : `Token dropped in column ${asked.column}.`, face: 'smug' };
+      const lines = {
+        'not-open': fr ? 'La grille de Puissance 4 n’est pas ouverte. Demande-moi d’y jouer d’abord.' : ru ? 'Сетка «Четыре в ряд» не открыта. Сначала попроси меня начать игру.' : 'The Connect Four grid is not open. Ask me to start a game first.',
+        full: fr ? `La colonne ${asked.column} est pleine.` : ru ? `Столбец ${asked.column} уже заполнен.` : `Column ${asked.column} is full.`,
+        thinking: fr ? 'Attends, je réfléchis encore à mon coup…' : ru ? 'Подожди, я ещё думаю над своим ходом…' : 'Wait, I’m still thinking about my move…',
+        over: fr ? 'La partie est terminée. Demande-moi une nouvelle partie.' : ru ? 'Партия окончена. Попроси меня начать новую.' : 'The game is over. Ask me for a new game.',
+      };
+      return { line: lines[result?.error] || (fr ? 'Je n’ai pas pu jouer ce coup.' : ru ? 'Не удалось сделать этот ход.' : 'I could not play that move.'), face: 'aside' };
+    }
+    if (asked.kind === 'connect4') {
+      const result = await this.host.openLocalGame?.('connect-four');
+      const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
+      if (!result?.ok) return { line: result?.error || (fr ? 'Je n’ai pas pu ouvrir la grille de Puissance 4.' : ru ? 'Не удалось открыть «Четыре в ряд».' : 'I could not open the Connect Four grid.'), face: 'aside' };
+      return { line: fr ? 'La grille de Puissance 4 est prête. Tu joues les jetons rouges ; clique une colonne pour les lâcher.' : ru ? 'Сетка «Четыре в ряд» готова. Ты играешь красными фишками; нажми на столбец, чтобы её бросить.' : 'The Connect Four grid is ready. You play the red tokens; click a column to drop one.', face: 'smug' };
     }
     if (asked.kind === 'openPath') {
       const result = await this.host.openPath?.(asked.path);
