@@ -48,6 +48,7 @@ const { createGamesWindow } = require('./games-window');
 const { createDrawWindow } = require('./draw-window');
 const { createComputerControl } = require('./computer-control');
 const { createDataWindow } = require('./data-window');
+const { createEditorWindow } = require('./editor-window');
 const { createPrivacyTools } = require('./privacy-tools');
 const { createMusicPlayer } = require('./music-player');
 const { createTranslationWindow } = require('./translation-window');
@@ -242,6 +243,7 @@ const drawWindow = createDrawWindow({ BrowserWindow, ipcMain, dialog, preload: p
   sendCommand('drawingFailure', { message, code });
   return true;
 } });
+const editorWindow = createEditorWindow({ BrowserWindow, ipcMain, dialog, shell, app, preload: path.join(__dirname, '..', 'editor-preload.js') });
 const computerControlWindow = createComputerControl({
   BrowserWindow,
   ipcMain,
@@ -882,6 +884,14 @@ function toggleVisible(force) {
   rebuildTray();
 }
 
+// Her menu's "Hologramme": a recording of her, asleep (awake -> sleep), and back to normal when turned
+// off. It is a setting, so she is still a hologram after a restart; turned on, she is brought back first.
+function setHologram(on) {
+  const hologram = Boolean(on);
+  if (hologram && !config.load().visible) toggleVisible(true);
+  updateConfig({ hologram });
+}
+
 function playDemo() {
   clearTimeout(demoTimer);
   const steps = demoSteps(resolveLang(config.load().lang)); // in her language
@@ -1395,8 +1405,10 @@ function buildTray() {
     { label: text3('Morpion contre Capri','Tic-tac-toe vs Capri','Крестики-нолики с Capri'), click: () => gamesWindow.open('tic-tac-toe') },
     { label: text3('Puissance 4 contre Capri','Connect Four vs Capri','Четыре в ряд с Capri'), click: () => gamesWindow.open('connect-four') },
     { label: '2048', click: () => gamesWindow.open('2048') },
-    { type: 'separator' },
+  ];
+  const toolItems = [
     { label: text3('Tableau de dessin…','Drawing board…','Рисование…'), click: () => drawWindow.show() },
+    { label: text3('Fichiers…','Files…','Файлы…'), click: () => editorWindow.show() },
   ];
   const voiceModes = [['off', t.voiceOff], ['chat', t.voiceChat], ['all', t.voiceAll]];
   const voiceModeItems = voiceModes.map(([voiceMode, label]) => ({
@@ -1581,6 +1593,7 @@ function buildTray() {
     { label: t.reminders, submenu: reminderItems },
     { type: 'separator' },
     { label: text3('Jeux locaux','Local games','Локальные игры'), submenu: localGames },
+    { label: text3('Outils','Tools','Инструменты'), submenu: toolItems },
     { type: 'separator' },
     { label: text3('Capricorn','Capricorn','Capricorn'), submenu: capricornItems },
     { type: 'separator' },
@@ -1591,6 +1604,7 @@ function buildTray() {
     { label: t.help, click: () => sendCommand('welcome') },
     ...(cfg.claude ? [{ label: t.report, click: () => sendCommand('report') }] : []),
     { label: cfg.visible ? t.hide : t.show, accelerator: 'Ctrl+Alt+C', click: () => toggleVisible() },
+    { label: `${t.hologram} · ${cfg.hologram ? t.hologramOn : t.hologramNormal}`, type: 'checkbox', checked: cfg.hologram === true, click: (item) => setHologram(item.checked) },
     ...(cfg.claude ? [
       { type: 'separator' },
       hookState.installed ? { label: t.hooksOnFor ? t.hooksOnFor(watched.name) : t.hooksOn, enabled: false } : { label: t.hooksOffFor ? t.hooksOffFor(watched.name) : t.hooksOff, click: () => runHooks('install') },
@@ -2430,6 +2444,7 @@ function registerIpc() {
   const trustedOverlay = (event) => Boolean(overlay && !overlay.isDestroyed() && event.sender === overlay.webContents && event.senderFrame === overlay.webContents.mainFrame);
   ipcMain.handle('tools:data-open', (event) => trustedOverlay(event) ? (dataWindow.show(), { ok: true }) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('tools:drawing-open', (event) => trustedOverlay(event) ? (drawWindow.show(), { ok: true }) : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('tools:editor-open', (event) => trustedOverlay(event) ? (editorWindow.show(), { ok: true }) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('computer-control:open-from-chat', (event, instruction) => {
     if (!trustedOverlay(event)) return { ok: false, error: 'Accès refusé.' };
     const access = computerControlWindow.capability();

@@ -32,6 +32,14 @@ export function whileMenuOpen(msg) {
   return PRIORITY[msg.kind] < 3 ? 'drop' : 'later';
 }
 
+// Her menu's "Hologramme" (capri.js): a recording of her says nothing, except a coding-assistant
+// permission request, a chat you opened yourself (kind 'chat' is only her chat's own lines), and a
+// setup/configuration panel you launched (`config`, set by setup.js, the settings guides and her
+// customisation). A guide she starts on her own (`guide` alone: welcome, menus, look prompts) waits.
+export function whileHologram(msg) {
+  return msg.kind === 'alert' || msg.kind === 'chat' || msg.config === true;
+}
+
 export class Panel {
   constructor({ panel, ticker, labels }) {
     this.el = panel;
@@ -65,6 +73,7 @@ export class Panel {
     this.onChar = null;    // (mood) => void, for the voice blips
     this.onTalk = null;    // (talking: boolean) => void
     this.suspended = false;
+    this.paused = false; // her menu's "Hologramme": a recording does not talk (capri.js, app.js)
     this.tickerAction = null;
     this.tickerShownAt = 0;
     this.tickerTimer = null;
@@ -171,6 +180,7 @@ export class Panel {
   // progress: a bar under the line, 0..1 (a download)
   // onLeave: () => void, when this message goes (closed, timed out or replaced)
   say(msg) {
+    if (this.paused && !whileHologram(msg)) return false; // a recording of her says nothing else
     const cur = this.current;
     // her circular menu is open: it steps aside for what you asked for or must answer, and Claude's
     // news waits for it to be shut (whileMenuOpen)
@@ -253,6 +263,7 @@ export class Panel {
   // How she feels, on the panel: a chip by her name, and the panel's colours and her portrait
   // following it (capri.css [data-mood]).
   setMood(mood, label = '') {
+    if (this.paused) return; // she shows how she feels again once she is herself
     this.el.dataset.mood = mood || 'calm';
     if (!this.moodEl) return;
     this.moodEl.textContent = label ? `◆ ${label}` : '';
@@ -662,7 +673,7 @@ export class Panel {
   setTicker(action) {
     this.tickerAction = action;
     clearTimeout(this.tickerTimer);
-    if (!action || this.visible) {
+    if (!action || this.visible || this.paused) {
       this.tickerEl.hidden = true;
       return;
     }

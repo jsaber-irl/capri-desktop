@@ -1,6 +1,6 @@
 {
   "name": "capri-desktop",
-  "version": "2.6.5",
+  "version": "2.7.0",
   "description": "Capri, the Project Capricorn construct, living on your desktop and narrating what Claude Code is doing.",
   "author": {
     "name": "jsaber and contributors",
@@ -60,6 +60,7 @@
     "test:openai": "node --test tests/openai.test.js",
     "test:ledges": "node --test tests/ledges.test.js",
     "test:heart": "node --test tests/heart.test.js",
+    "test:editor": "node --test tests/editor-window.test.js",
     "test:acting": "node --test tests/acting.test.js",
     "test:cleanup": "node --test tests/cleanup.test.js",
     "test:possession": "node --test tests/possession.test.js",

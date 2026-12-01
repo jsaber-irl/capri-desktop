@@ -48,6 +48,7 @@ capri-desktop/
 │   │   ├── privacy-tools.js Local Markdown import/export, inventory, retention and purge
 │   │   ├── data-window.js  Data-management window, folder dialogs and guarded IPC
 │   │   ├── draw-window.js  Drawing window, validated local files and autosave
+│   │   ├── editor-window.js  Local Finder-like file browser and text editor, listing, previews and folder creation
 │   │   ├── computer-control.js  Permission-gated primary-screen capture, cursor overlay, and click adapter
 │   │   ├── games-window.js Allowlisted independent local-game windows
 │   │   ├── version-window.js Update window and confirmed install IPC
@@ -90,6 +91,7 @@ capri-desktop/
 │   │   ├── index.html       Main overlay document
 │   │   ├── chess.html / chess-ui.js / chess.css  Chess board, history navigation and orientation
 │   │   ├── game.html / game.js / game.css        Tic-tac-toe, Connect Four and 2048 game windows
+│   │   ├── editor.html / editor.js / editor.css  Finder-like file browser (sidebar, list/grid, inspector) and editor
 │   │   ├── computer-control.html / .js / .css     Compact live preview, target proposal, and control panel
 │   │   ├── computer-confirm.html / .js / .css     Lower-right allow/refuse prompt for a pending click
 │   │   ├── computer-cursor.html / .css             Transparent click-through cursor overlay
@@ -103,6 +105,7 @@ capri-desktop/
 │   ├── preload.js           Narrow API for the main overlay
 │   ├── data-preload.js      Data/Markdown window API
 │   ├── draw-preload.js      Drawing window API
+│   ├── editor-preload.js    File-editor window API
 │   ├── computer-control-preload.js  Narrow preview, proposal, cancellation, and pointer-action API
 │   ├── computer-control-confirm-preload.js  Allow/refuse access to the one pending click plan
 │   ├── games-preload.js     Local-game window API
@@ -110,7 +113,7 @@ capri-desktop/
 │   ├── hub-preload.js       Settings-window API
 │   ├── terminal-preload.js  Terminal-window API
 │   └── prepare-preload.js   Setup-window API
-├── tests/                   Node built-in tests, including privacy, drawing and game logic/IPC
+├── tests/                   Node built-in tests, including privacy, drawing, file editor and game logic/IPC
 ├── package.json             Scripts, dependencies, build targets, packaging
 ├── SECURITY_AUDIT.md        Update-channel threats, protections and limits
 └── README.md                Installation, usage, features, and developer guide
@@ -243,6 +246,24 @@ endpoint. NVIDIA Build exposes curated free vision-model choices in the Senses t
 overlay's chat, where it is included as context for a natural-language answer. The drawing window
 reports provider failures without silently retrying elsewhere.
 
+`editor-window.js` owns the local file window: a Finder-like browser of the computer with a
+text editor inside it. Main lists a folder with every entry (name, kind, size, date, hidden and
+symlink flags), exposes the existing home/desktop/documents/downloads/pictures/music/videos
+shortcuts, previews images at any size, opens any existing file with the system application, and
+creates one folder at a time after validating its name. Every file opens and can be edited,
+whatever its type and size: bytes that are UTF-8 text are read as text, anything else one
+character per byte (latin1), so it is written back unchanged; a character that is not one byte
+(0–255) is refused on save rather than changing the file, and a file past 4 MB is flagged as slow
+rather than refused. A binary file opens in a page-by-page hex view (offset, sixteen bytes and
+their ASCII), where each byte is edited in place with two hex digits, and a **Texte** switch
+to edit the bytes one character each; a text file has no hex view.
+`renderer/editor.js` draws the sidebar, breadcrumbs, search, list/grid views and inspector, and only
+shows and changes what Main returns. `editor-preload.js` exposes start, list, read, preview, mkdir
+and openExternal beside open, save, save-as and a dirty flag; every handler verifies the calling
+window and main frame. Closing with unsaved changes asks first. The window opens from the system
+tray's **Outils** submenu and from the circular menu's **Outils** section, and it never contacts an
+AI provider or the network.
+
 `computer-control.js` owns the optional control window, primary-display capture, permission gate,
 coordinate validation, and platform pointer adapters. Explicit click requests in `chat.js` route
 through a validated overlay IPC handler to this window; voice-call transcripts share the chat path.
@@ -305,14 +326,34 @@ shows an active status badge and gates autonomous activity, health-break prompts
 observation, rhythm reactions, and PC reactions. It does not detect running processes or activate
 automatically.
 
+### Hologram mode
+
+The system tray's **Hologram** checkbox, directly under **Bring her back** / **Put her away**, saves
+`hologram` in `config.js`, so the choice survives a restart; turning it on first brings her back if
+she was put away, then the flag is saved. `app.js` passes it to `Capri.setHologram()` at startup and
+on every configuration update.
+ In the renderer, `capri.js` forces her existing sleep
+state and reasserts its dim, glinting look after a move; `wake()`, `setMode()`, `perform()` and
+`react()` ignore anything but that sleep. Her feelings and dialogue pause with her: `heart.js` stops
+advancing her mood and ignores messages, pointer events and remarks; `panel.js` drops new lines
+except a coding-assistant permission request (`alert`), a chat you opened yourself (`kind: 'chat'`,
+only produced by her chat), and a setup/configuration panel you launched (`config: true`, set by
+`setup.js`, the settings guides and her customisation), and hides the ticker; a bare `guide` — her
+welcome, menu tours and automatic prompts — stays paused. `speech.js` stays silent except for that
+chat.
+ The `onHologram` callback in `app.js` also removes the panel on screen and stops any speech.
+Her mood values are kept, not reset, so turning the checkbox off wakes her and shows how she
+already felt. Reminder notices and those two exceptions still appear; all other panel dialogue,
+including coding-assistant messages, waits until she is back.
+
 ### Tests and scripts
 
 Tests use Node's built-in `node:test` runner. Run all tests with `npm test`; focused scripts such as
 `npm run test:chat` and `npm run test:desktop-integration` are listed in `package.json`. Desktop
 integration tests may query real devices and sessions and have explicit opt-in environment flags.
-The privacy, drawing, games, and update tests cover local data operations, validation, game logic,
-Ed25519 manifests, SHA-512 downloads, and simulated Electron window/IPC lifecycles; they do not
-substitute for interactive cross-platform Electron testing.
+The privacy, drawing, file-editor, games, and update tests cover local data operations, validation,
+game logic, Ed25519 manifests, SHA-512 downloads, and simulated Electron window/IPC lifecycles; they
+do not substitute for interactive cross-platform Electron testing.
 
 Useful commands:
 

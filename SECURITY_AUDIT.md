@@ -140,6 +140,24 @@ saved user values over defaults, preserving existing opt-ins. Discord startup re
 saved setting. A missing optional animation cut-in now falls back to another bundled image and emits
 a development diagnostic; the required main sprite still prevents startup if it cannot load.
 
+The local file browser and editor were reviewed at source level. It is a dedicated sandboxed window
+with its own preload; each IPC handler (`editor:start`, `editor:list`, `editor:read`, `editor:preview`,
+`editor:mkdir`, `editor:open-external`, `editor:open`, `editor:save`, `editor:save-as`, `editor:dirty`)
+verifies the editor's WebContents and main frame. The browser necessarily receives absolute paths from
+the renderer; Main resolves them, requires them to exist and checks whether they are a directory or a
+file. Folder creation accepts one plain name inside the folder being browsed and refuses separators,
+`.`/`..`, control characters and an existing target. There is no delete, rename, move or recursive
+creation. Every file opens and is written back whatever its type or size: UTF-8 text without a NUL
+byte as that text, anything else one character per byte (latin1, refusing a character that is not one
+byte on save), with the same checks on the open and save paths; text is detected from the bytes rather
+than the extension, and a file past 4 MB is flagged in the window, not refused. Image previews have no
+size cap. Opening with the system application accepts only an existing path. The feature makes no
+network or AI calls. Closing with unsaved changes prompts before discarding them. Automated tests use
+faked windows, dialogs and shell with real temporary files to check listing, any-extension text reads,
+byte-for-byte binary round trips, large reads and saves, folder creation and name
+validation, previews, external opening, sender refusal, saving, Save As and the close guard; no
+interactive native file-dialog or visual Finder test was performed here.
+
 This source review does not constitute a Windows runtime animation test or a real cross-platform
 visual test. Asset path checks and automated game tests can establish repository integrity and logic,
 but do not prove GPU, display-scaling, or Electron behavior on Windows/macOS/Linux hardware.

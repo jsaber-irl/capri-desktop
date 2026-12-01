@@ -31,20 +31,20 @@ export class Guide {
   }
 
   // One panel of the guide; resolves with the id of the button you click, or null if it went away.
-  ask({ kind = 'info', face, line, quote, badge, actions }) {
+  ask({ kind = 'info', face, line, quote, badge, actions, config = false }) {
     this.answer(null);
     const token = Symbol('guide');
     return new Promise((resolve) => {
       this.waiting = { token, resolve };
       // something more important on screen (a permission prompt, Claude's answer): no guide now
-      if (!this.panel.say({ kind, face, line, quote, badge, actions, guide: true, hold: null, token })) this.answer(null);
+      if (!this.panel.say({ kind, face, line, quote, badge, actions, guide: true, config, hold: null, token })) this.answer(null);
     });
   }
 
   // One of her guide's panels with a line to type in (secret: hidden as you type). Resolves with
   // { text } (what you typed), { action } (a button that ends it), or null if it went away.
   // onAction(id) true: that button did its thing, the panel stays.
-  askText({ face, line, quote, secret = false, placeholder, send = this.brain.t.setup.save, tag, note, actions = [], onAction = () => false }) {
+  askText({ face, line, quote, secret = false, placeholder, send = this.brain.t.setup.save, tag, note, actions = [], onAction = () => false, config = false }) {
     this.answer(null);
     const token = Symbol('guide');
     return new Promise((resolve) => {
@@ -59,7 +59,7 @@ export class Guide {
       // like ask(): the next panel of a scene, or answer(id), ends it
       this.waiting = { token, resolve: (id) => finish(id === null ? null : { action: id }) };
       const shown = this.panel.say({
-        kind: 'info', face, line, quote, guide: true, hold: null, token,
+        kind: 'info', face, line, quote, guide: true, config, hold: null, token,
         chat: { placeholder, send, close: this.brain.t.setup.later, noteTag: tag, note, secret },
         actions,
         onAction: (id) => onAction(id) || finish({ action: id }),

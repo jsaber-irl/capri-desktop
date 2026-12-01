@@ -53,14 +53,14 @@ export class Custom {
 
     this.voice.play('hello');
     this.capri.perform('hop');
-    await this.guide.ask({ kind: 'done', face: 'laugh', line: t.saved, quote: t.savedHow, actions: [{ id: 'ok', label: t.done, primary: true }] });
+    await this.guide.ask({ config: true, kind: 'done', face: 'laugh', line: t.saved, quote: t.savedHow, actions: [{ id: 'ok', label: t.done, primary: true }] });
   }
 
   // One line to type in: { text } (trimmed), { action: 'skip' | 'clear' }, or null if it went away.
   async field({ line, quote, placeholder, clear = false }) {
     const t = this.t;
     const got = await this.guide.askText({
-      face: 'look', line, quote, placeholder, send: t.save,
+      config: true, face: 'look', line, quote, placeholder, send: t.save,
       actions: [{ id: 'skip', label: t.skip }, ...(clear ? [{ id: 'clear', label: t.clear }] : [])],
     });
     return got && (got.action ? got : { text: got.text.trim() });
@@ -72,7 +72,7 @@ export class Custom {
     for (;;) {
       const items = this.brain.custom[key] || [];
       const got = await this.guide.askText({
-        face: items.length ? 'smug' : 'look',
+        config: true, face: items.length ? 'smug' : 'look',
         line,
         quote: items.length ? fmt(count, { count: items.length, last: items.at(-1) }) : how,
         placeholder,

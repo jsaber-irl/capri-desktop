@@ -22,8 +22,9 @@ A script injection in a trusted local page could invoke capabilities exposed by 
 sensitive handlers narrowly scoped, validate sender/frame and payload at the Main boundary, and
 avoid adding general command execution or raw Electron objects to the preload API.
 
-The data-management, drawing, and local-game windows use dedicated sandboxed preloads with
-context isolation and Node integration disabled. Their Main handlers check the calling window and
+The data-management, drawing, file-editor, and local-game windows use dedicated sandboxed preloads
+with context isolation and Node integration disabled.
+ Their Main handlers check the calling window and
 main frame before accessing data. Data-folder access begins with an Electron directory picker;
 Markdown import is limited to selected files, avoids symlinks and paths escaping the selected
 folder, and enforces file-count and size limits. Import and export do not call an AI provider.
@@ -31,7 +32,23 @@ Exports write into a new folder and use exclusive file creation rather than over
 files.
 
 Drawing operations are restricted to a versioned, bounded stroke format. File selection and PNG
-export use native dialogs; autosaves stay in Capri's user-data directory. Local games use separate
+export use native dialogs; autosaves stay in Capri's user-data directory.
+
+The file browser is a separate sandboxed window with its own preload. Its Main handlers verify the
+editor's `webContents` and main frame, and the renderer supplies only absolute paths for listing,
+reading, previewing, opening externally and creating a folder. Main resolves each path, requires it
+to exist, and distinguishes directories from files; folder creation accepts one plain name (no
+separators, no `.`/`..`, no control characters, no existing target) inside the folder being browsed.
+There is no delete, rename or move operation. Every file opens and can be edited, whatever its type
+or size: bytes that are valid UTF-8 text without a NUL byte are read and written as that text, and
+anything else one character per byte (latin1), written back unchanged; a character that is not one
+byte (0–255) is refused on save instead of changing the file, and a file past 4 MB is flagged in
+the window rather than refused. Image previews have no size cap and are returned inline. Opening
+with the system application only accepts an existing path. Nothing is sent to an AI provider or over
+the network, and saving happens only when the user asks for it.
+Saving writes over the file that is open, which is the point of an editor; **Save As…** writes to
+the path chosen in the dialog, and closing with unsaved changes asks before discarding them. Local
+games use separate
 windows and an allowlist of game identifiers. Their preload exposes a close request and a
 restricted reaction request. Main validates the sending game window and an allowlist of reaction
 names before forwarding a contextual event to the overlay; game windows cannot send free-form
@@ -157,7 +174,18 @@ upgrade does not silently change an existing user's choice.
   device, or restoring a saved setup. File cleanup sends selected user files to the Recycle Bin;
   temporary-file cleanup is performed by the dedicated cleanup operation.
 - Prepared messages are not sent until the user confirms them. Document creation checks for an
-  existing destination rather than overwriting it and verifies the created file.
+  existing destination rather than overwriting it and verifies the created file; the file browser is
+  the deliberate exception, since it writes over the file it opened, only on an explicit save.
+  It opens and edits any file, whatever its type or size (UTF-8 text as text, anything else byte
+  for byte, refusing a character that is not one byte on save), and closing with pending changes
+  asks first.
+- Hologram mode is a local display setting stored in `config.js`; it adds no IPC channel, calls no
+  provider, and sends nothing. It forces Capri's existing sleep state and pauses her panel lines,
+  ticker, speech synthesis, reactions, and mood updates until it is turned off. While it is on,
+  ordinary panel dialogue is not displayed, but a coding-assistant permission request, a chat or a
+  configuration panel you open yourself still appear (and that chat is spoken), while her automatic
+  guides stay paused; the top-right reminder notice continues as well. All other panel dialogue
+  resumes when the mode is turned off.
 - Application, website, music, and file opening can happen after a direct user request. These
   operations may launch applications or open user-selected content.
 - Downloaded runtimes, models, voices, and packages run with the user's operating-system

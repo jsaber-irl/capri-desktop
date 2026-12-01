@@ -240,6 +240,19 @@ async function boot() {
     voiceWarned = Date.now();
     panel.say({ kind: 'error', face: 'aside', line: fmt(lifeLines(brain.lang).voice.failed, { error: String(error).slice(0, 90) }), hold: 6000 });
   };
+  // Her menu's "Hologramme" (capri.js): a recording of her does not talk and does not feel. Her
+  // panel's lines and her voice pause with her; once she is herself again, she shows how she feels.
+  capri.onHologram = (on) => {
+    panel.paused = on;
+    speech.paused = on;
+    if (on) {
+      ring?.hide(); // a menu opened before: it steps aside with the rest
+      panel.hide();
+      speech.stop();
+    } else {
+      heart.show(heart.state);
+    }
+  };
   panel.onLine = (msg) => {
     if (speech.wants('line') && msg.kind !== 'chat') speech.say(msg.line, { mood: heart.state.mood, kind: 'line' });
   };
@@ -887,6 +900,7 @@ async function boot() {
       }
     }
     capri.wander = cfg.wander;
+    capri.setHologram(cfg.hologram === true); // her menu's "Hologramme": asleep, and back to normal
     capri.possessWindows = cfg.possess;
     capri.moveWindows = cfg.possessMove !== false;
     capri.restOn = cfg.rest || 'corner';
@@ -923,7 +937,7 @@ async function boot() {
     await guide.scene(async () => {
       const cfg = await host.getConfig();
       const engine = await guide.ask({
-        face: 'look', line: tv.which, quote: tv.whichHow,
+        config: true, face: 'look', line: tv.which, quote: tv.whichHow,
         actions: [...['system', 'piper', 'chatterbox', 'openai', 'elevenlabs', 'fish', 'custom'].map((id) => ({ id, label: tv.engines[id], primary: id === cfg.ttsEngine })), { id: 'later', label: tv.later }],
       });
       if (!engine || engine === 'later') return;
@@ -940,7 +954,7 @@ async function boot() {
       }
       const choice = { engine };
       if (engine === 'custom') {
-        const got = await guide.askText({ face: 'look', line: tv.url, quote: tv.urlHow, placeholder: cfg.ttsUrl || 'http://127.0.0.1:8000/v1', actions: cfg.ttsUrl ? [{ id: 'skip', label: tv.skip }] : [] });
+        const got = await guide.askText({ config: true, face: 'look', line: tv.url, quote: tv.urlHow, placeholder: cfg.ttsUrl || 'http://127.0.0.1:8000/v1', actions: cfg.ttsUrl ? [{ id: 'skip', label: tv.skip }] : [] });
         if (!got) return;
         if (got.text) choice.url = got.text;
       } else {
@@ -948,7 +962,7 @@ async function boot() {
         const has = cfg.keys?.includes(slot);
         const name = tv.engines[engine];
         const got = await guide.askText({
-          face: 'look', line: fmt(tv.key, { name }), quote: fmt(tv.keyHow, { name }), secret: true, placeholder: 'API key…',
+          config: true, face: 'look', line: fmt(tv.key, { name }), quote: fmt(tv.keyHow, { name }), secret: true, placeholder: 'API key…',
           actions: [{ id: 'where', label: tv.where }, ...(has ? [{ id: 'skip', label: tv.skip }] : [])],
           onAction: (id) => {
             if (id !== 'where') return false;
@@ -959,7 +973,7 @@ async function boot() {
         if (!got || (!got.text && !has)) return;
         if (got.text) choice.key = got.text;
       }
-      const voiceGot = await guide.askText({ face: 'smug', line: tv.voiceId, quote: tv.voiceIdHow, placeholder: cfg.ttsVoice || (engine === 'openai' ? 'nova' : engine === 'elevenlabs' || engine === 'fish' ? 'voice ID' : 'af_bella'), actions: [{ id: 'skip', label: tv.skip }] });
+      const voiceGot = await guide.askText({ config: true, face: 'smug', line: tv.voiceId, quote: tv.voiceIdHow, placeholder: cfg.ttsVoice || (engine === 'openai' ? 'nova' : engine === 'elevenlabs' || engine === 'fish' ? 'voice ID' : 'af_bella'), actions: [{ id: 'skip', label: tv.skip }] });
       if (voiceGot?.text) choice.voice = voiceGot.text;
       await host.ttsSetup(choice);
       saved = true;
@@ -980,7 +994,7 @@ async function boot() {
     let got = null;
     await guide.scene(async () => {
       const cfg = await host.getConfig();
-      got = await guide.askText({ face: 'look', line: te.setup, quote: te.setupHow, placeholder: cfg.visionModel || te.setupPlaceholder, send: brain.t.setup.save, actions: [{ id: 'skip', label: lifeLines(brain.lang).ears.skip }] });
+      got = await guide.askText({ config: true, face: 'look', line: te.setup, quote: te.setupHow, placeholder: cfg.visionModel || te.setupPlaceholder, send: brain.t.setup.save, actions: [{ id: 'skip', label: lifeLines(brain.lang).ears.skip }] });
     });
     if (!got || got.action) return;
     await host.setConfig({ visionModel: got.text.trim(), vision: true });
@@ -996,8 +1010,8 @@ async function boot() {
     await guide.scene(async () => { // (it brings her out of her chip, if need be)
       const line = bond.enabled ? bond.summary() : `${bond.summary()} ${tb.off}`;
       const actions = [{ id: 'keep', label: tb.keep, primary: true }, ...(bond.data.talks ? [{ id: 'forget', label: tb.forget }] : [])];
-      if ((await guide.ask({ face: 'smug', line, badge: tb.badge, actions })) !== 'forget') return;
-      wipe = (await guide.ask({ face: 'wide', line: tb.sure, actions: [{ id: 'wipe', label: tb.wipe }, { id: 'no', label: tb.no, primary: true }] })) === 'wipe';
+      if ((await guide.ask({ config: true, face: 'smug', line, badge: tb.badge, actions })) !== 'forget') return;
+      wipe = (await guide.ask({ config: true, face: 'wide', line: tb.sure, actions: [{ id: 'wipe', label: tb.wipe }, { id: 'no', label: tb.no, primary: true }] })) === 'wipe';
     });
     if (!wipe) return;
     bond.forget();
@@ -1011,13 +1025,13 @@ async function boot() {
     await guide.scene(async () => {
       const cfg = await host.getConfig();
       const engine = await guide.ask({
-        face: 'look', line: te.setup, quote: te.setupHow,
+        config: true, face: 'look', line: te.setup, quote: te.setupHow,
         actions: [...['groq', 'openai', 'custom'].map((id) => ({ id, label: te.engines[id], primary: id === cfg.sttEngine })), { id: 'later', label: te.later }],
       });
       if (!engine || engine === 'later') return;
       const choice = { engine };
       if (engine === 'custom') {
-        const g = await guide.askText({ face: 'look', line: te.url, quote: te.urlHow, placeholder: cfg.sttUrl || 'http://127.0.0.1:8000/v1', actions: cfg.sttUrl ? [{ id: 'skip', label: te.skip }] : [] });
+        const g = await guide.askText({ config: true, face: 'look', line: te.url, quote: te.urlHow, placeholder: cfg.sttUrl || 'http://127.0.0.1:8000/v1', actions: cfg.sttUrl ? [{ id: 'skip', label: te.skip }] : [] });
         if (!g) return;
         if (g.text) choice.url = g.text;
       } else {
@@ -1025,7 +1039,7 @@ async function boot() {
         const has = cfg.keys?.includes(slot);
         const name = te.engines[engine];
         const g = await guide.askText({
-          face: 'look', line: fmt(te.key, { name }), quote: fmt(te.keyHow, { name }), secret: true, placeholder: 'gsk-… / sk-…', send: te.save,
+          config: true, face: 'look', line: fmt(te.key, { name }), quote: fmt(te.keyHow, { name }), secret: true, placeholder: 'gsk-… / sk-…', send: te.save,
           actions: [{ id: 'where', label: te.where }, ...(has ? [{ id: 'skip', label: te.skip }] : [])],
           onAction: (id) => { if (id !== 'where') return false; host.sttKeyPage(engine); return true; },
         });
@@ -1498,6 +1512,8 @@ async function boot() {
   if (config.visible === false) capri.stowNow();
   else if (intro) await capri.intro(capri.spot('post'));
   else await capri.materialize(capri.spot('post'));
+  // turned into a hologram last time: she comes back as a recording of herself, asleep
+  capri.setHologram(config.hologram === true);
   // Windows has its animations off and she's following it: she barely moves. The first time, she
   // says so and asks whether to move anyway (her menu › Animations changes it later).
   if (reducedMotion.setting === 'auto' && reducedMotion.system && !config.motionAsked) {

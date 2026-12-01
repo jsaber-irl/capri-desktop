@@ -61,6 +61,7 @@ export class Heart {
     this.mood.onChange((state) => this.show(state));
     this.show(this.mood.state());
     setInterval(() => {
+      if (this.paused) return;
       this.mood.tick();
       this.watch();
     }, TICK_MS);
@@ -76,8 +77,15 @@ export class Heart {
     return this.enabled ? this.mood.state() : { mood: 'calm', level: 0, values: {}, affection: 0 };
   }
 
+  // Her menu's "Hologramme" (capri.js): a recording of her feels nothing and says nothing; once she
+  // is herself again, her feelings pick up where they were.
+  get paused() {
+    return this.capri.hologram === true;
+  }
+
   // Her mood, shown everywhere it shows.
   show(state) {
+    if (this.paused) return;
     const { mood, level } = this.enabled ? state : { mood: 'calm', level: 0 };
     this.capri.setMood(mood, level);
     this.voice.mood = mood;
@@ -88,7 +96,7 @@ export class Heart {
   // A message you sent her: her feelings move, and she shows it right away (before her answer).
   // Returns { tags, reaction, mood, level }.
   feel(text) {
-    if (!this.enabled) return { tags: [], reaction: null, mood: 'calm', level: 0 };
+    if (!this.enabled || this.paused) return { tags: [], reaction: null, mood: 'calm', level: 0 };
     const forgivingJealousy = this.mood.cause?.tag === 'jealousy';
     const felt = this.mood.feel(text);
     if (forgivingJealousy && felt.tags.includes('apology') && this.panel.current?.jealousy) this.panel.hide();
@@ -100,6 +108,7 @@ export class Heart {
   // The mood her AI answered with ([[mood: x]]): her face for it, a nudge to her feelings, and her
   // body if it's something to act out. `already`: the reaction she had to your message (no double).
   answered(tag, { already = null } = {}) {
+    if (this.paused) return null;
     const expr = this.enabled ? this.mood.answered(tag) : null;
     if (!expr) return null;
     const act = { laugh: 'laugh', shy: 'shy', surprised: 'startle', smug: 'smug', angry: 'huff', sad: 'hurt' }[expr];
@@ -118,6 +127,7 @@ export class Heart {
   }
 
   event(name, detail) {
+    if (this.paused) return;
     if (this.enabled) {
       const angry = name === 'petted' && this.mood.mood === 'angry';
       if (name === 'jealousy') this.mood.event(name, Date.now(), detail);
@@ -149,7 +159,7 @@ export class Heart {
 
   // A line for clicking her with nothing going on, by mood (null: her usual idle lines).
   idleLine() {
-    if (!this.enabled) return null;
+    if (!this.enabled || this.paused) return null;
     // still cross from last time: she says so, once
     if (this.mood.grudge && !this.grudgeShown) {
       this.grudgeShown = true;
@@ -164,7 +174,7 @@ export class Heart {
   // You clicked her. True if she did something about it (poked too many times), so nothing else
   // happens for that click.
   poke() {
-    if (!this.enabled) return false;
+    if (!this.enabled || this.paused) return false;
     const reaction = this.mood.poke();
     if (!reaction) return false;
     this.capri.react(reaction, this.towardPointer());
@@ -177,7 +187,7 @@ export class Heart {
   // She was dragged and let go (`ms`: how long she was carried; `where`: 'window' if she was put down on one):
   // dizzy after a few in a row, otherwise now and then a word about it.
   dragged({ ms = 0, where = 'floor' } = {}) {
-    if (!this.enabled) return;
+    if (!this.enabled || this.paused) return;
     this.shake.reset();
     this.dragShakeActive = false;
     if (this.dragShook) {
@@ -243,7 +253,7 @@ export class Heart {
   // Quiet enough for a word of hers about the pointer: nothing going on, nothing on show.
   calm(now = performance.now()) {
     const c = this.capri;
-    return this.enabled && now >= this.calmUntil && now - this.lastRemark >= REMARK_GAP
+    return this.enabled && !this.paused && now >= this.calmUntil && now - this.lastRemark >= REMARK_GAP
       && c.mode === 'idle' && !c.busy && !c.dragging && !c.stowed && !c.dormant && !c.hidden && !c.sky && !c.pointing
       && (c.stance === 'stand' || c.stance === 'sit') && !this.panel.visible && !this.brain.busySessions?.length;
   }
@@ -257,7 +267,7 @@ export class Heart {
 
   // The pointer moved anywhere on her screen (app.js): shaken about, or coming up to her.
   moved(x, y, now = performance.now(), overCapri = false) {
-    if (!this.enabled || now - this.sampledAt < SAMPLE_MS) return;
+    if (!this.enabled || this.paused || now - this.sampledAt < SAMPLE_MS) return;
     this.sampledAt = now;
     const h = this.capri.head();
     const near = Math.hypot(x - h.x, y - h.y) < NEAR_PX;
@@ -275,7 +285,7 @@ export class Heart {
 
   // Every few seconds: the pointer left to rest by her, and with no AI, a word about it now and then.
   watch(now = performance.now()) {
-    if (!this.enabled) return;
+    if (!this.enabled || this.paused) return;
     const at = this.at;
     // (still by her? she may have gone somewhere else while the pointer rested)
     const h = at && this.capri.head();
@@ -318,7 +328,7 @@ export class Heart {
   // What she says for a click with nothing going on, by where it landed (`zone`: head, legs or body) and whether
   // it was a double click; null if she has nothing special (her usual lines then).
   clickLine({ zone = 'body', double = false } = {}) {
-    if (!this.enabled) return null;
+    if (!this.enabled || this.paused) return null;
     const m = this.t.mouse;
     if (double) return { line: pick(m.doubleClick), face: 'look' };
     if (!this.aiReady && Math.random() < 0.5) return this.noAiLine('click');
@@ -328,7 +338,7 @@ export class Heart {
 
   // The pointer moved (app.js), over her body (`on`) or not, and over her head (`head`).
   pointer(on, head, now = performance.now()) {
-    if (!this.enabled || now < this.calmUntil || this.capri.busy || this.capri.dragging) return;
+    if (!this.enabled || this.paused || now < this.calmUntil || this.capri.busy || this.capri.dragging) return;
     const h = this.hover;
     if (on !== h.on) {
       h.on = on;

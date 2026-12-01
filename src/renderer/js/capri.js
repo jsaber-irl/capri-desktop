@@ -113,6 +113,7 @@ export class Capri {
     this.hidden = false;
     this.stowed = false;  // folded away in her biochip (Ctrl+Alt+C)
     this.dormant = false; // asleep, down to her mask
+    this.hologram = false; // a recording of her, asleep: her menu's "Hologramme" (nothing wakes her)
     this.wander = true;
     this.possessWindows = true; // tray: "Possess my windows"
     this.moveWindows = true;    // ...and move them (tray: "Move the windows she has")
@@ -192,6 +193,7 @@ export class Capri {
     this.onMenu = null;   // right-click on her
     this.onGaze = null;
     this.onMode = null;   // (mode, previous)
+    this.onHologram = null; // (on) => void: her menu's "Hologramme" (her feelings and her dialogue pause, app.js)
     this.onStow = null;   // she's in her biochip
     this.onUnstow = null; // she's coming out of it
     this.chipAt = null;   // () => the biochip's middle on screen
@@ -780,7 +782,7 @@ export class Capri {
 
   // Play an act from acting.js. Resolves when it's over (or cut off by a stronger one).
   perform(name, dir = 0, { reach = 1 } = {}) {
-    if (this.stowed || this.dormant) return Promise.resolve(); // nobody to act: she's in her biochip, or just her mask
+    if (this.stowed || this.dormant || this.hologram) return Promise.resolve(); // nobody to act: she's in her biochip, just her mask, or a recording
     const act = ACTS[name];
     if (reducedMotion.matches && act.fps === 24) {
       if (act.flip) this.facing *= -1;
@@ -878,6 +880,7 @@ export class Capri {
 
   // How she feels: her float, her glow. Level 0..1.
   setMood(mood, level = 0) {
+    if (this.hologram) return; // a recording of her does not feel
     const changed = mood !== this.moodName;
     this.moodName = mood;
     this.moodLevel = level;
@@ -928,7 +931,7 @@ export class Capri {
   // A reaction, played as an act: 'rage', 'huff', 'hurt', 'pout', 'forgive', 'shy', 'giggle',
   // 'laugh', 'care', 'startle', 'dizzy', 'stretch', 'smug', 'happy', 'dreamy'. Resolves when done.
   react(name, dir = this.towardCenter()) {
-    if (this.hidden || this.stowed || this.dormant) return Promise.resolve();
+    if (this.hidden || this.stowed || this.dormant || this.hologram) return Promise.resolve();
     if (this.mode === 'sleep') this.wake();
     if (name === 'dreamy') {
       if (this.gaze({ big: false })) return Promise.resolve();
@@ -990,6 +993,7 @@ export class Capri {
   }
 
   setMode(mode) {
+    if (this.hologram && mode !== 'sleep') return; // a hologram does not wake
     const now = performance.now();
     if (mode !== 'sleep') this.lastActivity = now;
     // after anything happens, stay put a while (so she doesn't wander off right after "done")
@@ -1007,9 +1011,34 @@ export class Capri {
   }
 
   wake() {
+    if (this.hologram) return;
     if (this.mode === 'sleep') this.setMode('idle');
     this.lastActivity = performance.now();
     if (this.dormant) this.rouse(); // down to her mask: she comes back
+  }
+
+  // Her menu's "Hologramme": awake -> sleep, and she stays a recording of herself, dim, until it is
+  // turned off (then she comes back). Her feelings and her dialogue pause with her (app.js).
+  setHologram(on) {
+    const hologram = Boolean(on);
+    if (hologram === this.hologram) return;
+    this.hologram = hologram;
+    if (!hologram) {
+      this.wake();
+      this.onHologram?.(false);
+      return;
+    }
+    this.endAct(false);
+    if (this.dormant) this.rouse(); // down to her mask: back up, still asleep
+    this.setMode('sleep');
+    this.reassertHologram();
+    this.onHologram?.(true);
+  }
+
+  // The sleeping look, put back after a move (arriving from her chip resets it).
+  reassertHologram() {
+    if (!this.hologram || this.mode !== 'sleep') return;
+    tween(this.p, { alpha: 0.55, sparkle: 0.35, boil: 0.4 }, 400, ease.out);
   }
 
   // Somewhere to be while Claude works: on the window in front if she can sit on it, else her corner.
@@ -1634,6 +1663,7 @@ export class Capri {
       this.pending = null;
       await this.teleport(next.to, next.opts);
     }
+    this.reassertHologram(); // a move is done: a hologram goes back to sleep, dim
   }
 
   // Ctrl+Alt+C: she folds herself into her biochip in the corner (she pulls in, collapses, and
@@ -1688,7 +1718,7 @@ export class Capri {
   // Asleep a while: her mane and her body come apart (shards drifting down, the drawing
   // dissolving) and all that's left is her mask, floating there, eyes shut (chip.js Mask).
   async doze() {
-    if (this.busy || this.dormant || this.stowed || this.hidden) return;
+    if (this.busy || this.dormant || this.stowed || this.hidden || this.hologram) return;
     this.busy = true;
     this.endAct(false);
     this.onTeleport?.('start');
@@ -2379,6 +2409,16 @@ export class Capri {
       break;
     }
 
+    // the top of your screen: thrown hard enough, she bounces off it instead of leaving for good
+    if (f.v.y < 0 && f.c.y + r.minY <= 0) {
+      f.c.y = -r.minY;
+      f.v.y = -f.v.y * THROW_BOUNCE;
+      f.v.x *= 0.82;
+      f.w *= 0.72;
+      f.hits++;
+      this.impact({ x: 0, y: 1 }, Math.abs(f.v.y), { x: f.c.x, y: 0 });
+    }
+
     const window = this.flightWindow(previous, f, r);
     if (window) {
       const upright = Math.abs(this.normalAngle(f.a)) < 45;
@@ -2653,6 +2693,7 @@ export class Capri {
     let down = null;
     this.canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
+      if (this.hologram) return; // her menu's "Hologramme": a recording of her has no menu
       if (this.hit(e.clientX, e.clientY)) this.onMenu?.(); // right-click: her menu
     });
     this.canvas.addEventListener('mousedown', (e) => {
@@ -2834,7 +2875,7 @@ window.addEventListener('mouseup', (e) => {
   // When the pointer comes close she turns around to face it and cocks her head;
   // if she's peeking, she's shy and ducks away.
   notice(x, y) {
-    if (this.busy || this.hidden || this.stance === 'fall' || this.sky) return; // the satellite has all her attention
+    if (this.busy || this.hidden || this.hologram || this.stance === 'fall' || this.sky) return; // the satellite has all her attention
     const h = this.head();
     if (Math.hypot(x - h.x, y - h.y) > 230) return;
     const now = performance.now();

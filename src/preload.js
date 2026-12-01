@@ -94,6 +94,7 @@ contextBridge.exposeInMainWorld('host', {
   chessGetState: () => ipcRenderer.invoke('chess:getState'),
   openDataTools: () => ipcRenderer.invoke('tools:data-open'),
   openDrawing: () => ipcRenderer.invoke('tools:drawing-open'),
+  openEditor: () => ipcRenderer.invoke('tools:editor-open'),
   computerControlOpen: (instruction) => ipcRenderer.invoke('computer-control:open-from-chat', String(instruction || '').slice(0, 240)),
   openLocalGame: (id) => ipcRenderer.invoke('tools:game-open', String(id || '')),
   connect4Move: (column) => ipcRenderer.invoke('games:move-connect4', Number(column)),

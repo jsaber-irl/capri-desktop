@@ -1,4 +1,4 @@
-## **Project Capricorn (2.6.5)**
+## **Project Capricorn (2.7.0)**
 
 Capri, the construct **Project Capricorn** from *Cyberpunk: Edgerunners* (Season 2), lives on your desktop. She watches your coding assistant — **Claude Code**, **Codex**, or **Antigravity** — teleports around, causes glitches, comments on every action, rushes over when permission is needed, and bursts with joy when the work is finished.
 
@@ -19,7 +19,8 @@ She can also **chat with you** through any AI — **Claude**, Ollama on your com
 - **Reminders**: create one-time or recurring reminders in the circular menu, with an in-app alert and a desktop notification when they are due.
 - **Voice input**: speak to Capri using Groq (Whisper), OpenAI Whisper, or an OpenAI-compatible transcription server, including local Whisper servers.
 - **Desktop life**: she sits on windows or the taskbar, swings her legs, floats, falls, sleeps, teleports, looks at the satellite, and reacts to the cursor.
-- **Physical interaction**: drag Capri to move her, release with a gesture to throw her, watch her rotate, fall, bounce from screen edges, catch window ledges, crash with speed-sensitive effects, and recover from a knockout. Repeated rapid shaking makes her angry.
+- **Hologram mode**: turn Capri into a recording of herself from the system tray, just under **Put her away**. She stays asleep and dim, her feelings and dialogue pause, and turning the checkbox off brings her back as she was; the choice is remembered. Coding-assistant permission requests, a chat you open yourself and the setup panels you open yourself still come through; her automatic guides stay paused. Her circular menu cannot be opened on a recording either: a right-click and the tray's **Circular menu** entry do nothing, and a menu already open steps aside.
+- **Physical interaction**: drag Capri to move her, release with a gesture to throw her, watch her rotate, fall, bounce from the screen's side and top edges, catch window ledges, crash with speed-sensitive effects, and recover from a knockout. Repeated rapid shaking makes her angry.
 - **Window possession**: she can move your windows in eight different ways, then put them back where they were. She immediately releases a window that you grab yourself.
 - **Automatic setup**: she analyzes the CPU, memory, graphics card, and disk, then recommends and installs Ollama, a model, Piper, Chatterbox, or Node.js as needed.
 - **Model tuning**: settings are adapted for conversation, notes, and screen analysis according to model size, language, and measured performance on your computer.
@@ -30,6 +31,7 @@ She can also **chat with you** through any AI — **Claude**, Ollama on your com
 - **Retention and deletion controls**: set an expiry policy for dated structured memories, delete individual entries or categories, or purge Capri's local user-data folder with a verification report.
 - **Local games**: play chess, tic-tac-toe or Connect Four against Capri, or 2048 in independent windows. Chess records SAN moves and lets you browse earlier positions or flip the board; tic-tac-toe gives Capri a brief thinking pause; Connect Four takes a column by click, or by its number in chat and, when the grid is open, by a number alone in a call; 2048 reports its first 2048 tile and true no-moves game over.
 - **Drawing board**: sketch with a mouse or trackpad, use colors, brush sizes, an eraser, undo/redo, local save/reopen, autosave, and PNG export.
+- **File editor**: open any file in an independent local window, change it, and save it back or elsewhere. Text is read as UTF-8, anything else byte for byte (one character per byte, written back unchanged), whatever the file's type or size; a binary file opens in a hexadecimal view, sixteen bytes a line with their ASCII beside them, where each byte can be typed directly (two hex digits); nothing is sent to an AI provider; closing with unsaved changes asks first.
 - **Gaming Mode**: manually reduce autonomous activity and interruptions while playing. It is optional, persistent, and does not detect or monitor running games.
 - **Secure updates**: compare against signed GitHub Releases, download only the matching macOS ARM64/Intel ZIP or Windows x64 installer, verify an Ed25519 signature and SHA-512, and install only after confirmation.
 - **Native PC control from chat**: ask Capri to open system settings, report battery/disk/RAM/IP information, set or mute the volume, start a timer, capture a region, arrange or minimize windows, switch the system theme, or schedule a shutdown/restart. Lock, sleep, shutdown, and restart always require an explicit confirmation button.
@@ -239,7 +241,7 @@ Right-click Capri to open the menu. The main sections are:
 - **AI**: provider, model, key, and server;
 - **More**: language, size, display, position, and hooks.
 
-The **More** tab also contains **Games**, **Drawing board**, **Data & Obsidian**, and a **Gaming Mode** toggle. The tray menu provides the same local tools. The system menu's **Settings → Data and privacy…** opens the data controls.
+The **More** tab also contains **Games**, a **Tools** section (**Drawing board**, **File editor**, **Data & Obsidian**), and a **Gaming Mode** toggle. The tray menu groups local games and tools the same way. The system menu's **Settings → Data and privacy…** opens the data controls.
 
 The `Ctrl+Alt+C` shortcut hides Capri inside her chip. The same shortcut brings her back.
 
@@ -308,6 +310,7 @@ Settings are stored in `config.json` in Capri's data directory. Important settin
 | `possess`, `possessMove` | Window possession and movement |
 | `mindTune` | Local model tuning results |
 | `gamingMode` | Manually enabled quiet behavior while gaming |
+| `hologram` | Recording mode: she stays asleep, with feelings and dialogue paused |
 | `memoryRetentionDays` | Expiry period for dated structured memories; `0` keeps them until manual deletion |
 | `updateMode` | `automatic`, `manual`, or `disabled`; controls checks and downloads from GitHub Releases |
 | `muted`, `volume`, `visible`, `welcomed`, `linked` | Interface and session state |
@@ -325,6 +328,8 @@ Capri uses frame-by-frame animation, with around 12 frames per second while idle
 ### Sleep and resource usage
 
 After several minutes of inactivity, Capri falls asleep and greatly reduces her activity. The assistants that monitor windows and music are paused. A click, a coding-assistant event, the menu, or a keyboard shortcut wakes her up.
+
+The system tray also has a **Hologram** checkbox under **Put her away**. While it is on, Capri keeps her dim, glinting sleep state and will not wake or react: her mood stops moving, her panel lines and ticker are hidden, and her voice is silent except for a chat you open yourself. Her feelings are kept, not reset, so turning it off wakes her as she was. The setting is stored in `config.json` and survives a restart; turning it on also brings her back if she was put away. Reminder notices, coding-assistant permission requests, an explicit chat and configuration panels you open yourself still appear (her automatic guides stay paused); all other panel dialogue waits until she is back. Her circular menu does not open on a recording, and one already open closes.
 
 ### Voice
 
@@ -477,6 +482,8 @@ Imports do not call an AI provider. Export creates a new timestamped folder and 
 
 Open chess, tic-tac-toe, Connect Four, or 2048 from **More → Games**. Game windows open larger by default and shrink to fit the primary display work area; the tic-tac-toe window reserves space for its restart control. Chess lets you choose White or Black, records SAN moves, and lets you inspect earlier positions without changing the live game. Connect Four drops your token into the clicked column, and during a call or in chat you can name the column instead (**« colonne 4 »**, **“column 4”**, or just **« 4 »** during a call when the grid is already open). Capri reacts to notable moves through her main presence rather than inserting dialogue into the game window. These games run locally in separate windows and do not use a game server. The **Drawing board** opens another independent window. Drawings autosave locally, can be saved and reopened as Capri drawing files, and can be exported as PNG. Closing the board waits for a successful local autosave.
 
+The **File editor** opens from **More → Tools** or the system-tray **Tools** menu. It opens and writes any file, whatever its type or size: UTF-8 text as text, everything else byte for byte (each character is one byte, and a character outside 0–255 is refused on save rather than changing the file). A binary file shows a **hexadecimal view**, sixteen bytes a line with their ASCII beside them, a page at a time, where each byte is changed in place with two hex digits; **Texte** switches to editing its bytes one character each. **Open…** chooses a file, **Save** writes it back, **Save As…** writes elsewhere, and a dot marks unsaved changes. The content never leaves your computer, no AI provider is called, and closing with unsaved changes asks before discarding them.
+
 The drawing board’s **Ask Capri what she sees** action sends a resized image of the canvas to the configured vision provider only after you click it. Capri answers in her chat using that visual analysis; provider errors are also explained there, not written into the board. You can save API keys for multiple AI providers in **AI**, keep one for chat, and select a separate image provider in **Settings → Senses**. NVIDIA Build currently offers `nvidia/nemotron-3.5-super-vl-120b-a12b` as a free vision endpoint using the supported OpenAI-compatible chat API; add your NVIDIA API key in **AI** first. Free endpoint availability and rate limits can change. Old NVIDIA vision selections are migrated to this model, and unavailable model responses are reported rather than presented as success. If the selected chat model cannot accept images, Capri uses models from that same provider that advertise image input. Pollinations text chat remains keyless, while its Gen vision endpoint requires an API key that can be saved optionally in provider settings. The optional **Virtual cursor** window displays a local capture of the primary screen. After **Allow desktop control** is enabled under **General settings**, you can click the preview directly or ask Capri to locate an element. In the latter case, the screenshot goes to the configured vision provider and Capri only proposes a point; you must inspect the marker and confirm within 60 seconds before one left click is sent. macOS requires Accessibility, Screen Recording, and a successful System Events permission check; Windows uses the built-in user32 API; Linux requires `xdotool`. No action runs in the background. The system tray groups the existing configuration controls under **General settings**.
 
 Open **Sons disponibles** with the **☰** button of the mini-player to see Capri's own sounds, the detected system readers and browser tabs, and start a bundled song or choose a detected session. Detected sessions show the reader and its state; sessions a reader cannot expose are marked read-only. The bundled library includes I Really Want to Stay at Your House, Who's Ready for Tomorrow, This Fffire, In Love with Myself, and High Forever. Ask Capri in chat or during a voice call to play one by title (for example, **« lance This Fffire »**); she starts it in the embedded mini-player and confirms only after audio playback begins. Straightforward factual questions such as **« Qui est Elon Musk ? »** receive a short answer from the matching French, English, or Russian Wikipedia, with a source link. Explicit requests to search the web still open the selected browser search engine.
@@ -529,6 +536,8 @@ permissions, and known limitations.
 - Actions that can affect another person or remove data use confirmation where the feature implements it. Application and website opening may execute immediately after an explicit user request.
 - Native power actions (lock, sleep, shutdown, and restart) require a confirmation button. Delayed shutdown/restart operations display a ticker countdown and can be cancelled before execution.
 - Native PC commands use a narrow IPC surface (`pc:do`) and platform adapters; unsupported operations return failure rather than a success-shaped fallback.
+- The file browser lists folders through validated Main handlers; it opens and edits any file, whatever its type or size, as UTF-8 text when its bytes are and byte for byte otherwise (a character outside 0–255 is refused on save), previews images at any size, opens any existing file with the system application, and creates one folder at a time after name validation. It has no delete, rename or move operation, contacts no provider, and asks before closing with unsaved changes.
+- Hologram mode is a local display setting with no IPC channel, provider call, or data transfer. It hides her panel dialogue while active, except a coding-assistant permission request, a chat or configuration panel you open yourself, which still appear (and that chat is spoken); her automatic guides stay paused, and her circular menu cannot be opened on a recording.
 - The updater accepts only signed metadata from the official GitHub repository and authenticates downloaded bytes before invoking a platform installer. Ed25519 project signing does not make an unsigned OS package appear signed.
 - Capri only removes her own installations and checks that each path is inside her data directory.
 - Windows are moved temporarily and then restored. Any manual user action interrupts the control.
@@ -635,6 +644,7 @@ Targeted tests:
 ```bash
 npm run test:character
 npm run test:chat
+npm run test:editor
 npm run test:labels
 npm run test:piper
 npm run test:provision

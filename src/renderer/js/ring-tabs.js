@@ -1761,16 +1761,18 @@ const more = {
       go(c, m.model, 'setupChat'),
       ...(host.platform === 'darwin' && host.openMacPermissions ? [button(m.macPermissions || 'Autorisations macOS…', () => host.openMacPermissions())] : []),
     ));
-    root.append(heading(c.lang === 'en' ? 'Local games and tools' : c.lang === 'ru' ? 'Локальные игры и инструменты' : 'Jeux locaux et outils'));
+    root.append(heading(c.lang === 'en' ? 'Local games' : c.lang === 'ru' ? 'Локальные игры' : 'Jeux locaux'));
     root.append(buttons(
       button(c.lang === 'en' ? 'Chess' : c.lang === 'ru' ? 'Шахматы' : 'Échecs', () => { c.hide(); c.host.chessStart?.(); }),
       button(c.lang === 'en' ? 'Tic-tac-toe' : c.lang === 'ru' ? 'Крестики-нолики' : 'Morpion', () => { c.hide(); c.host.openLocalGame?.('tic-tac-toe'); }),
       button(c.lang === 'en' ? 'Connect Four' : c.lang === 'ru' ? 'Четыре в ряд' : 'Puissance 4', () => { c.hide(); c.host.openLocalGame?.('connect-four'); }),
       button('2048', () => { c.hide(); c.host.openLocalGame?.('2048'); }),
     ));
+    root.append(heading(c.lang === 'en' ? 'Tools' : c.lang === 'ru' ? 'Инструменты' : 'Outils'));
     root.append(buttons(
       button(c.lang === 'en' ? 'Drawing board' : c.lang === 'ru' ? 'Рисование' : 'Tableau de dessin', () => { c.hide(); c.host.openDrawing?.(); }),
       button(c.lang === 'en' ? 'Data & Obsidian' : c.lang === 'ru' ? 'Данные и Obsidian' : 'Données et Obsidian', () => { c.hide(); c.host.openDataTools?.(); }),
+      button(c.lang === 'en' ? 'Files' : c.lang === 'ru' ? 'Файлы' : 'Fichiers', () => { c.hide(); c.host.openEditor?.(); }),
     ));
     // her main menu: change what she thinks and talks with at any moment, and take off what you do not need
     root.append(buttons(

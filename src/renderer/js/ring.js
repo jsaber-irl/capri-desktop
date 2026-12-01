@@ -195,6 +195,7 @@ export class Ring {
   }
 
   show(tab) {
+    if (this.capri.hologram) return; // her menu's "Hologramme": there is no menu round a recording of her
     if (this.isOpen) {
       if (tab) this.select(tab);
       return;

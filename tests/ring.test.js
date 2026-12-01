@@ -356,6 +356,17 @@ test('while the menu is open a prompt or a chat steps it aside, Claude\'s news w
   assert.deepEqual(said, ['готово'], 'three minutes old: not worth saying');
 });
 
+test('a hologram says nothing, except a permission prompt, a chat or a setup panel you opened yourself', async () => {
+  const { whileHologram } = await load('panel.js');
+  assert.equal(whileHologram({ kind: 'alert' }), true, 'a permission prompt still reaches you');
+  assert.equal(whileHologram({ kind: 'chat' }), true, 'so does a chat you opened');
+  assert.equal(whileHologram({ kind: 'info', config: true }), true, 'and a setup panel you launched');
+  assert.equal(whileHologram({ kind: 'info', guide: true }), false, 'a guide she starts on her own stays asleep');
+  for (const kind of ['info', 'idle', 'work', 'done', 'error', 'report', 'remind']) {
+    assert.equal(whileHologram({ kind }), false, kind);
+  }
+});
+
 test('opening the menu over a panel: a passing line goes, Claude\'s news waits, a prompt and a chat stay', async () => {
   const { Panel } = await load('panel.js');
   const make = (current) => {
@@ -804,4 +815,43 @@ test('reminder notification becomes visible and can be dismissed', async () => {
   panel.hideNotice();
   assert.equal(notice.hidden, true);
   assert.equal(interactive, false);
+});
+
+test('her circular menu cannot be opened while she is a hologram', async () => {
+  const touched = [];
+  const fakeEl = () => ({
+    hidden: false,
+    replaceChildren() { touched.push('replaceChildren'); },
+    append() { touched.push('append'); },
+  });
+  const previous = {
+    document: globalThis.document,
+    window: globalThis.window,
+  };
+  globalThis.document = {
+    getElementById: () => fakeEl(),
+    createElement: () => fakeEl(),
+    createElementNS: () => fakeEl(),
+  };
+  globalThis.window = { innerWidth: 1600, innerHeight: 900, addEventListener() {}, removeEventListener() {} };
+  try {
+    const { Ring } = await load('ring.js');
+    const capri = { hologram: true, scale: 0.8, pos: { x: 800, y: 700 } };
+    const parked = [];
+    const ring = new Ring({ host: {}, capri, panel: { park() { parked.push(1); }, hide() {} } });
+
+    ring.toggle();
+    assert.equal(ring.open, false, 'right-clicking a recording opens nothing');
+
+    ring.show('brain');
+    assert.equal(ring.open, false, 'and asking for a card does not either');
+    assert.equal(ring.tab, 'bond', 'her card is still the one she had');
+    assert.deepEqual(parked, [], 'her panel was not pushed aside');
+    assert.deepEqual(touched, [], 'and nothing was drawn round her');
+  } finally {
+    if (previous.document) globalThis.document = previous.document;
+    else delete globalThis.document;
+    if (previous.window) globalThis.window = previous.window;
+    else delete globalThis.window;
+  }
 });

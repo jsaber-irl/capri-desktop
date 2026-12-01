@@ -50,6 +50,7 @@ export class Speech {
     this.voice = voice; // voice.js: her AudioContext and master volume, and her blips (hushed while she speaks)
     this.host = host;
     this.mode = 'off';  // 'off', 'chat' (her chat answers) or 'all' (everything she says)
+    this.paused = false; // her menu's "Hologramme": a recording of her does not speak (capri.js, app.js)
     this.callMode = false; // an accepted voice call reads each chat answer, regardless of the usual voice mode
     this.engine = 'system';
     this.fx = true;     // her many-minds effect on a speech service's audio
@@ -81,6 +82,7 @@ export class Speech {
   // Whether she reads this kind of line: 'chat' (her answers), anything else ('line').
   wants(kind) {
     if (this.muted || this.mode === 'off') return false;
+    if (this.paused && kind !== 'chat') return false; // a recording only reads the chat you opened
     return this.mode === 'all' || kind === 'chat';
   }
 
@@ -90,7 +92,7 @@ export class Speech {
 
   // Says it. Resolves once she's done (or cut off by the next thing she says, or stop()).
   async say(text, { mood = 'calm', kind = 'chat', force = false } = {}) {
-    if (this.muted || (!force && !this.callMode && !this.wants(kind))) return; // call mode still respects the user's mute setting
+    if (this.muted || (this.paused && kind !== 'chat') || (!force && !this.callMode && !this.wants(kind))) return; // call mode still respects the user's mute setting
     const words = speakable(text);
     if (!words) return;
     this.stop();

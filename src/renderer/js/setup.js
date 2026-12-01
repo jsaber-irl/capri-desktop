@@ -27,6 +27,15 @@ export class Setup {
     return this.brain.t.setup;
   }
 
+  // Every panel of her setup is a configuration panel you launched: it still shows in the hologram.
+  ask(opts) {
+    return this.guide.ask({ config: true, ...opts });
+  }
+
+  askText(opts) {
+    return this.guide.askText({ config: true, ...opts });
+  }
+
   // Her chat can't answer yet (status: what chat:status said), or "Set it up with her" in her menu.
   async chat(status = null) {
     let ready = false;
@@ -84,7 +93,7 @@ export class Setup {
       }
     }
     this.capri.perform('curious', this.capri.towardCenter());
-    const id = await this.guide.ask({
+    const id = await this.ask({
       face: 'smug',
       line: t.who,
       quote: [why, t.whoHow].filter(Boolean).join('\n'),
@@ -123,14 +132,14 @@ export class Setup {
     if (state.running) return true;
     if (!state.installed) {
       if (!state.winget) {
-        const id = await this.guide.ask({
+        const id = await this.ask({
           face: 'aside', line: t.noWinget, quote: t.noWingetHow,
           actions: [{ id: 'site', label: t.site, primary: true }, { id: 'later', label: t.later }],
         });
         if (id === 'site') this.host.openOllama();
         return false;
       }
-      const id = await this.guide.ask({
+      const id = await this.ask({
         face: 'look', line: t.install, quote: t.installHow,
         actions: [{ id: 'install', label: t.installBtn, primary: true }, { id: 'site', label: t.site }, { id: 'later', label: t.later }],
       });
@@ -154,7 +163,7 @@ export class Setup {
     const info = await this.host.setupInfo();
     const models = info.ram >= ROOMY ? info.models : [...info.models].reverse();
     const cloud = info.cloud || [];
-    const id = await this.guide.ask({
+    const id = await this.ask({
       face: 'look',
       line,
       quote: cloud.length ? `{t.modelHow}\n{t.cloudHow}` : t.modelHow,
@@ -172,7 +181,7 @@ export class Setup {
     const t = this.t;
     this.pulling = true;
     this.panel.say({
-      kind: 'work', face: 'calm', guide: true, hold: null, token: Symbol('setup'),
+      kind: 'work', face: 'calm', guide: true, config: true, hold: null, token: Symbol('setup'),
       line: fmt(t.pulling, { model: name }), quote: t.pullStart, progress: 0,
       actions: [{ id: 'cancel', label: t.cancel }],
       onAction: () => this.host.cancelSetup(),
@@ -200,7 +209,7 @@ export class Setup {
 
   async pickKeyed() {
     const t = this.t;
-    const id = await this.guide.ask({
+    const id = await this.ask({
       face: 'smug',
       line: t.which,
       quote: t.whichHow,
@@ -213,7 +222,7 @@ export class Setup {
   // Her panel with a line to paste the key into (hidden as you type), and the page to get one.
   async paste(provider, error = '') {
     const t = this.t;
-    const got = await this.guide.askText({
+    const got = await this.askText({
       face: error ? 'wide' : 'look',
       line: fmt(t.paste, { name: NAMES[provider] || provider }),
       quote: error ? `${t.keyBad} ${error}` : t.pasteHow,
@@ -234,7 +243,7 @@ export class Setup {
   // The address of an OpenAI-compatible server of your own (LM Studio, llama.cpp…).
   async address(error = '') {
     const t = this.t;
-    const got = await this.guide.askText({
+    const got = await this.askText({
       face: error ? 'wide' : 'look',
       line: t.address,
       quote: error ? `${t.failed} ${error}` : t.addressHow,
@@ -255,7 +264,7 @@ export class Setup {
     const t = this.t;
     const integration = this.brain.assistant === 'codex' ? 'codex' : 'claude';
     const name = integration === 'codex' ? 'Codex' : 'Claude Code';
-    const id = await this.guide.ask({
+    const id = await this.ask({
       face: 'smug', line: fmt(t.freeLine, { name }), quote: fmt(t.freeHow, { name }),
       actions: [{ id: 'go', label: t.freeBtn, primary: true }, { id: 'later', label: t.later }],
     });
@@ -270,7 +279,7 @@ export class Setup {
     if (!res.ok) return this.fail(t.failed, '');
     this.voice.play('hello');
     this.capri.perform('hop');
-    await this.guide.ask({ kind: 'done', face: 'look', line: t.freeOpened, quote: fmt(t.freeOpenedHow, { name }), actions: [{ id: 'ok', label: t.ok, primary: true }] });
+    await this.ask({ kind: 'done', face: 'look', line: t.freeOpened, quote: fmt(t.freeOpenedHow, { name }), actions: [{ id: 'ok', label: t.ok, primary: true }] });
     return true;
   }
 
@@ -279,14 +288,14 @@ export class Setup {
   // While something runs: what she's doing, no buttons (the scene's end, or the next panel, takes it away).
   working(line, quote = '') {
     this.capri.pulse();
-    this.panel.say({ kind: 'work', face: 'calm', line, quote, guide: true, hold: null, token: Symbol('setup') });
+    this.panel.say({ kind: 'work', face: 'calm', line, quote, guide: true, config: true, hold: null, token: Symbol('setup') });
   }
 
   // She can talk: true if you want to now (her chat opens).
   async done() {
     this.voice.play('hello');
     this.capri.perform('hop');
-    const id = await this.guide.ask({
+    const id = await this.ask({
       kind: 'done', face: 'laugh', line: this.t.ready, quote: this.t.readyHow,
       actions: [{ id: 'talk', label: this.t.talk, primary: true }, { id: 'later', label: this.t.later }],
     });
@@ -295,7 +304,7 @@ export class Setup {
 
   async fail(line, quote) {
     this.capri.hurt();
-    await this.guide.ask({ kind: 'error', face: 'wide', line, quote, actions: [{ id: 'ok', label: this.t.ok, primary: true }] });
+    await this.ask({ kind: 'error', face: 'wide', line, quote, actions: [{ id: 'ok', label: this.t.ok, primary: true }] });
     return false;
   }
 
