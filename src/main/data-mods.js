@@ -953,7 +953,22 @@ function createDataMods({ userData, platform = process.platform, fsx = fs, homeD
     return { ok: true, removed: true };
   }
 
-  return { dir, list, findDuplicate, import: importMod, importMusicFolder, importMusicFile, createPaletteMode, createAccessoryMode, createAccessoryUrlMode, createMusicUrlMode, setEnabled, update, history, restore, active, musicLibrary, musicSourceForId, uninstall, validate: validateMod };
+  // Copies an installed mod, as packaged, to a folder the user picks. The file
+  // is re-read and validated first, so an invalid or half-written mod is never
+  // shared; the destination is never overwritten.
+  function exportMod(id, destination) {
+    const file = modFile(id);
+    if (!fsx.existsSync(file)) throw new Error('The mod is not installed.');
+    inspect(file);
+    const target = String(destination || '');
+    if (!target || path.extname(target).toLowerCase() !== '.capri-mod') throw new Error('Choose a .capri-mod file name.');
+    if (fsx.existsSync(target)) throw new Error('A file already exists at that destination.');
+    fsx.mkdirSync(path.dirname(path.resolve(target)), { recursive: true });
+    fsx.writeFileSync(target, fsx.readFileSync(file), { flag: 'wx', mode: 0o600 });
+    return { ok: true, file: target };
+  }
+
+  return { dir, list, findDuplicate, import: importMod, importMusicFolder, importMusicFile, createPaletteMode, createAccessoryMode, createAccessoryUrlMode, createMusicUrlMode, setEnabled, update, history, restore, exportMod, active, musicLibrary, musicSourceForId, uninstall, validate: validateMod };
 }
 
 module.exports = { FORMAT, createDataMods, validateMod, parseModJson };

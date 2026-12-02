@@ -10,5 +10,7 @@ contextBridge.exposeInMainWorld('capriEditor', Object.freeze({
   open: () => ipcRenderer.invoke('editor:open'),
   save: (text, binary) => ipcRenderer.invoke('editor:save', text, Boolean(binary)),
   saveAs: (text, binary) => ipcRenderer.invoke('editor:save-as', text, Boolean(binary)),
+  saveImage: (dataUrl, name) => ipcRenderer.invoke('editor:save-image', String(dataUrl || ''), String(name || '')),
+  savePdf: (file, edits) => ipcRenderer.invoke('editor:save-pdf', String(file || ''), edits),
   dirty: (value) => ipcRenderer.invoke('editor:dirty', Boolean(value)),
 }));

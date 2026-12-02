@@ -47,8 +47,11 @@ const { createChessWindow } = require('./chess-window');
 const { createGamesWindow } = require('./games-window');
 const { createDrawWindow } = require('./draw-window');
 const { createComputerControl } = require('./computer-control');
+const { createZonePicker } = require('./zone-picker');
+const { createActionGuard, DEFAULT_PROFILE: DEFAULT_ACTION_PROFILE, refusalMessage } = require('./action-guard');
 const { createDataWindow } = require('./data-window');
 const { createEditorWindow } = require('./editor-window');
+const { createActionJournalWindow } = require('./action-journal-window');
 const { createPrivacyTools } = require('./privacy-tools');
 const { createMusicPlayer } = require('./music-player');
 const { createTranslationWindow } = require('./translation-window');
@@ -244,6 +247,31 @@ const drawWindow = createDrawWindow({ BrowserWindow, ipcMain, dialog, preload: p
   return true;
 } });
 const editorWindow = createEditorWindow({ BrowserWindow, ipcMain, dialog, shell, app, preload: path.join(__dirname, '..', 'editor-preload.js') });
+const actionGuard = createActionGuard({
+  userData: app.getPath('userData'),
+  profile: config.load().actionProfile || DEFAULT_ACTION_PROFILE,
+  exclusions: config.load().actionExclusions,
+});
+const actionJournalWindow = createActionJournalWindow({
+  BrowserWindow,
+  ipcMain,
+  dialog,
+  preload: path.join(__dirname, '..', 'action-journal-preload.js'),
+  entries: () => actionGuard.entries({ limit: 500 }),
+  documentsPath: () => app.getPath('documents'),
+});
+// Draw one rectangle over the primary display, then save it as an excluded zone.
+const zonePicker = createZonePicker({
+  BrowserWindow,
+  ipcMain,
+  screen,
+  preload: path.join(__dirname, '..', 'zone-picker-preload.js'),
+  onPick: (rect) => {
+    const zones = config.load().actionExclusions;
+    updateConfig({ actionExclusions: [...(Array.isArray(zones) ? zones : []), rect].slice(0, 32) });
+    rebuildTray();
+  },
+});
 const computerControlWindow = createComputerControl({
   BrowserWindow,
   ipcMain,
@@ -252,6 +280,7 @@ const computerControlWindow = createComputerControl({
   systemPreferences,
   config: { load: () => llmConfig(config.load()) },
   llm,
+  guard: actionGuard,
   macAutomationGranted: () => macPermissions?.computerControlGranted() === true,
   preload: path.join(__dirname, '..', 'computer-control-preload.js'),
   confirmPreload: path.join(__dirname, '..', 'computer-control-confirm-preload.js'),
@@ -351,6 +380,14 @@ let followTimer = null;
 let handstandActive = false;
 let windowDetection = { ok: true, windows: [] };
 let mover = null; // moves the window she has taken over (mover.js)
+// One stop for every desktop action: the pending click, the moving cursor, the
+// guard, and a window she is holding (mover.stop puts it back where it was).
+// PC-care jobs cannot be interrupted safely mid-run and keep their confirmation.
+function stopDesktopActions() {
+  try { mover?.stop(); } catch {}
+  computerControlWindow.stop();
+  rebuildTray();
+}
 // the watcher only speaks when something changes: the overlay asks for this when it (re)loads
 let lastWindows = null;
 let chatModels = null; // the provider's models, as last seen (null: not reached)
@@ -1145,6 +1182,8 @@ function updateConfig(patch) {
   if (did('musicAware')) watchMedia();
   if (did('musicPlayerAutoOpen')) watchMusicAutoOpen();
   if (did('ears', 'pushToTalk')) registerPushToTalk();
+  if (did('actionProfile')) actionGuard.setProfile(config.load().actionProfile || DEFAULT_ACTION_PROFILE);
+  if (did('actionExclusions')) actionGuard.configure({ exclusions: config.load().actionExclusions });
   if (did('ttsEngine', 'chatterboxDir', 'chatterboxUrl', 'chatterboxAuto', 'chatterboxDevice', 'hfEndpoint')) chatterbox.sync(config.load()).catch(() => {});
   if (did('chatModel', 'provider')) { applyTuning(); tuneSoon(); } // (another model: another measurement)
   if (did('ollamaDir')) ollamaHost.stop(false);
@@ -1399,6 +1438,19 @@ function buildTray() {
         ]
         : [{ label: t.handstandNone, enabled: false }];
   handstandItems.push({ type: 'separator' }, { label: t.stopHandstand, enabled: handstandActive, click: () => sendCommand('stopHandstand') });
+  // A window to sit on, chosen here rather than waited for: she only goes where there is room above it.
+  const sitItems = detectedWindows.length
+    ? detectedWindows.map((win, index) => ({
+      label: `${win.title || win.app || `Fenêtre ${index + 1}`}${win.app && win.title ? ` — ${win.app}` : ''}`.slice(0, 100),
+      click: () => sendCommand('sit', { id: win.id }),
+    }))
+    : process.platform === 'darwin'
+      ? [
+        { label: t.handstandExplain, enabled: false },
+        { label: t.handstandNone, enabled: false },
+        { label: t.handstandPermission, click: () => macPermissions?.show() },
+      ]
+      : [{ label: t.handstandNone, enabled: false }];
 
   const localGames = [
     { label: text3('Échecs','Chess','Шахматы'), click: () => chessWindow.show() },
@@ -1427,6 +1479,7 @@ function buildTray() {
     })),
     { type: 'separator' },
     { label: t.voiceFx, type: 'checkbox', checked: cfg.ttsFx !== false, click: (item) => updateConfig({ ttsFx: item.checked }) },
+    { label: text3('Réglages de la voix…','Voice settings…','Настройки голоса…'), click: () => hub?.show('voice') },
     { label: t.voiceSetup, click: () => sendCommand('setupVoice') },
     { label: t.voiceTest, click: () => sendCommand('testVoice') },
   ];
@@ -1481,12 +1534,14 @@ function buildTray() {
         }).catch((error) => sendCommand('modsImportFailed', { error: error?.message || String(error) }));
     } },
     { type: 'separator' },
-    ...dataModsNow().list().flatMap((mod) => {
-      if (mod.problem) return [
+    ...dataModsNow().list().flatMap((mod, index) => {
+      // one rule between the modes, so each one reads on its own
+      const lead = index > 0 ? [{ type: 'separator' }] : [];
+      if (mod.problem) return [...lead,
         { label: `${mod.name}: ${mod.problem}`, enabled: false },
         { label: `${t.removeMod}: ${mod.name}`, click: () => { try { dataModsNow().uninstall(mod.fileName || mod.id); rebuildTray(); toOverlay('mods:changed', rendererConfig()); } catch (error) { sendCommand('modsActionFailed', { error: error?.message || String(error) }); } } },
       ];
-      return [
+      return [...lead,
         { label: `${mod.name}${mod.version ? ` (${mod.version})` : ''}${mod.sourceMissing ? ` — ${t.modSourceMissing}` : ''}`, type: 'checkbox', enabled: !mod.sourceMissing, checked: mod.enabled, click: (item) => {
           try {
             const updated = dataModsNow().setEnabled(mod.id, item.checked);
@@ -1498,6 +1553,17 @@ function buildTray() {
           }
           catch (error) { sendCommand('modsActionFailed', { error: error?.message || String(error) }); }
         } },
+        { label: text3('Exporter…','Export…','Экспорт…'), click: () => {
+          dialog.showSaveDialog(overlay || undefined, {
+            title: text3('Exporter un mod','Export a data mod','Экспорт мода'),
+            defaultPath: path.join(app.getPath('documents'), `${mod.id}.capri-mod`),
+            filters: [{ name: 'Capri data mod', extensions: ['capri-mod'] }],
+          }).then(({ canceled, filePath }) => {
+            if (canceled || !filePath) return;
+            const target = filePath.toLowerCase().endsWith('.capri-mod') ? filePath : `${filePath}.capri-mod`;
+            dataModsNow().exportMod(mod.id, target);
+          }).catch((error) => sendCommand('modsActionFailed', { error: error?.message || String(error) }));
+        } },
         { label: `${t.removeMod}: ${mod.name}`, click: () => { try { dataModsNow().uninstall(mod.id); const activeMods = dataModsNow().active(); if (config.load().activeAppearanceMod === mod.id) updateConfig({ activeAppearanceMod: activeMods?.appearanceId || '' }); if (config.load().activeDataMod === mod.id) updateConfig({ activeDataMod: activeMods?.paletteId || '' }); musicPlayer.refreshLibrary(); toOverlay('mods:changed', rendererConfig()); rebuildTray(); } catch (error) { sendCommand('modsActionFailed', { error: error?.message || String(error) }); } } },
       ];
     }),
@@ -1506,6 +1572,46 @@ function buildTray() {
     { label: t.cursor, type: 'checkbox', checked: cfg.capriCursor === true, click: (item) => updateConfig({ capriCursor: item.checked }) },
     { label: text3('Autoriser le contrôle du bureau','Allow desktop control','Разрешить управление рабочим столом'), type: 'checkbox', checked: cfg.computerControl === true, click: (item) => { updateConfig({ computerControl: item.checked }); if (item.checked && config.load().computerControlPreview === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
     { label: text3('Afficher l’aperçu compact en haut à droite','Show compact top-right preview','Показывать компактный предпросмотр справа вверху'), type: 'checkbox', enabled: cfg.computerControl === true, checked: cfg.computerControlPreview === true, click: (item) => { updateConfig({ computerControlPreview: item.checked }); if (item.checked && config.load().computerControl === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
+    ...(() => {
+      const status = actionGuard.status();
+      const profiles = [
+        ['cautious', text3('Prudent (20 actions/heure)','Cautious (20 actions an hour)','Осторожный (20 действий в час)')],
+        ['normal', text3('Normal (60 actions/heure)','Normal (60 actions an hour)','Обычный (60 действий в час)')],
+        ['autonomous', text3('Autonome (200 actions/heure)','Autonomous (200 actions an hour)','Автономный (200 действий в час)')],
+        ['unlimited', text3('Sans limite (aucune limite horaire)','Unlimited (no hourly limit)','Без ограничений (без часового лимита)')],
+        ['locked', text3('Verrouillé (aucune action)','Locked (no actions)','Заблокировано (без действий)')],
+      ];
+      return [{ label: text3('Actions de Capri','Capri’s actions','Действия Capri'), submenu: [
+        ...profiles.map(([value, label]) => ({
+          label, type: 'radio', checked: (cfg.actionProfile || DEFAULT_ACTION_PROFILE) === value,
+          click: () => updateConfig({ actionProfile: value }),
+        })),
+        { type: 'separator' },
+        { label: text3('Définir une zone d’exclusion…','Define an exclusion zone…','Задать зону исключения…'),
+          click: () => zonePicker.open() },
+        { label: text3(`Retirer les zones d’exclusion (${status.exclusions})`,`Remove exclusion zones (${status.exclusions})`,`Удалить зоны исключения (${status.exclusions})`),
+          enabled: status.exclusions > 0,
+          click: () => { updateConfig({ actionExclusions: [] }); rebuildTray(); } },
+        { type: 'separator' },
+        { label: text3('Annuler la dernière action','Undo the last action','Отменить последнее действие'),
+          enabled: actionGuard.undoable().length > 0,
+          click: async () => { await actionGuard.undoLast(); rebuildTray(); } },
+        { label: status.stopped
+          ? text3('Reprendre les actions','Resume actions','Возобновить действия')
+          : text3('Arrêter les actions (Ctrl+Alt+X)','Stop actions (Ctrl+Alt+X)','Остановить действия (Ctrl+Alt+X)'),
+          click: () => {
+            if (actionGuard.stopped()) actionGuard.resume();
+            else stopDesktopActions();
+            rebuildTray();
+          } },
+        { label: text3('Voir le journal des actions…','View the action journal…','Открыть журнал действий…'), click: () => actionJournalWindow.show() },
+        { label: text3('Effacer le journal','Clear the journal','Очистить журнал'), click: () => { actionGuard.clearJournal(); rebuildTray(); } },
+        ...actionGuard.entries({ limit: 3 }).map((entry) => ({
+          label: `${entry.kind} — ${entry.outcome}${entry.target ? ` — ${entry.target}` : ''}`,
+          enabled: false,
+        })),
+      ] }];
+    })(),
     { label: text3('Gaming Mode','Gaming Mode','Игровой режим'), type: 'checkbox', checked: cfg.gamingMode === true, click: (item) => updateConfig({ gamingMode: item.checked }) },
     { label: t.discord, submenu: [{ label: t.discordPresence, type: 'checkbox', checked: cfg.discordPresence !== false, click: (item) => updateConfig({ discordPresence: item.checked }) }] },
     { label: t.mods, submenu: modeMods },
@@ -1582,6 +1688,7 @@ function buildTray() {
     { type: 'separator' },
     { label: t.teleport, click: () => sendCommand('teleport') },
     { label: t.handstand, submenu: handstandItems },
+    { label: t.sitOnWindow, submenu: sitItems },
     { label: t.satellite, click: () => sendCommand('satellite') },
     { label: t.demo, click: playDemo },
     { label: t.translator, click: () => translationWindow.show() },
@@ -1626,6 +1733,7 @@ function buildTray() {
     { type: 'separator' },
     { label: t.teleport, click: () => sendCommand('teleport') },
     { label: t.handstand, submenu: handstandItems },
+    { label: t.sitOnWindow, submenu: sitItems },
     { label: t.satellite, click: () => sendCommand('satellite') },
     { label: t.demo, click: playDemo },
     { label: t.musicPlayer, click: () => musicPlayer.show() },
@@ -1806,6 +1914,7 @@ function buildTray() {
           })),
         },
         { label: t.voiceFx, type: 'checkbox', checked: cfg.ttsFx !== false, click: (item) => updateConfig({ ttsFx: item.checked }) },
+        { label: text3('Réglages de la voix…','Voice settings…','Настройки голоса…'), click: () => hub?.show('voice') },
         { label: t.voiceSetup, click: () => sendCommand('setupVoice') },
         { label: t.voiceTest, click: () => sendCommand('testVoice') },
       ],
@@ -2290,6 +2399,13 @@ async function refreshMacWindows() {
         const appName = (win.app || '').trim().toLowerCase();
         return appName !== 'electron' && appName !== 'capri' && appName !== 'capri helper';
       });
+      // System Events lists windows application by application, not in stacking order. The front
+      // application's windows go first so `covered` does not mistake a visible window for a hidden one.
+      const frontApp = String(result.frontApp || '').trim().toLowerCase();
+      if (frontApp) {
+        filteredWindows.sort((a, b) => Number((a.app || '').trim().toLowerCase() !== frontApp)
+          - Number((b.app || '').trim().toLowerCase() !== frontApp));
+      }
       const rival = config.load().jealous !== false ? findRivalTitle(filteredWindows) : null;
       const wins = filteredWindows
         .map((win) => ({
@@ -2353,6 +2469,11 @@ async function refreshLinuxWindows() {
       linuxWindowWatchError = '';
       const windows = result.windows;
       const rival = config.load().jealous !== false ? findRivalTitle(windows) : null;
+      const bounds = overlay.getBounds();
+      const wins = windows
+        .filter((win) => Number.isFinite(win.x) && Number.isFinite(win.y) && win.w > 0 && win.h > 0)
+        .map((win) => ({ ...win, x: win.x - bounds.x, y: win.y - bounds.y, max: false }))
+        .filter((win) => win.x < bounds.width && win.x + win.w > 0 && win.y < bounds.height && win.y + win.h > 0);
       lastWindows = {
         fg: rival?.id ?? null,
         ai: rival ? [rival.key] : [],
@@ -2363,7 +2484,7 @@ async function refreshLinuxWindows() {
         rivalTitle: rival?.title || '',
         taskbar: false,
         over: false,
-        wins: [],
+        wins,
       };
     }
     overlay.webContents.send('windows:update', lastWindows);
@@ -2375,8 +2496,7 @@ async function refreshLinuxWindows() {
 function syncTitleWindowTracking() {
   clearInterval(titleWindowTimer);
   titleWindowTimer = null;
-  if (!['darwin', 'linux'].includes(process.platform) || restLevel === 'deep' ||
-      (!handstandActive && config.load().jealous === false)) return;
+  if (!['darwin', 'linux'].includes(process.platform) || restLevel === 'deep') return;
   const refresh = process.platform === 'darwin' ? refreshMacWindows : refreshLinuxWindows;
   const interval = process.platform === 'darwin' && handstandActive ? 1000 : 3000;
   titleWindowTimer = setInterval(() => {
@@ -2453,6 +2573,42 @@ function registerIpc() {
     computerControlWindow.show(instruction);
     return { ok: true };
   });
+  ipcMain.handle('action-guard:status', (event) => trustedOverlay(event)
+    ? { ok: true, ...actionGuard.status() }
+    : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('action-guard:journal', (event, limit) => trustedOverlay(event)
+    ? { ok: true, entries: actionGuard.entries({ limit: Number(limit) || 20 }) }
+    : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('action-guard:clear', (event) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Accès refusé.' };
+    actionGuard.clearJournal();
+    return { ok: true };
+  });
+  ipcMain.handle('action-guard:stop', (event) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Accès refusé.' };
+    stopDesktopActions();
+    return { ok: true, stopped: true };
+  });
+  ipcMain.handle('action-guard:resume', (event) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Accès refusé.' };
+    actionGuard.resume();
+    rebuildTray();
+    return { ok: true, stopped: false };
+  });
+  ipcMain.handle('action-guard:undo', async (event) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Accès refusé.' };
+    const result = await actionGuard.undoLast();
+    rebuildTray();
+    return result;
+  });
+  ipcMain.handle('action-guard:set-profile', (event, profile) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Accès refusé.' };
+    try {
+      actionGuard.setProfile(String(profile || '')); // validates before it is saved
+      updateConfig({ actionProfile: actionGuard.status().profile });
+      return { ok: true, status: actionGuard.status() };
+    } catch (err) { return { ok: false, error: err?.message || String(err) }; }
+  });
   ipcMain.handle('tools:game-open', (event, id) => trustedOverlay(event) ? gamesWindow.open(String(id || '')) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('games:connect4-open', (event) => trustedOverlay(event) ? gamesWindow.isOpen('connect-four') : false);
   ipcMain.handle('games:move-connect4', (event, column) => trustedOverlay(event) ? gamesWindow.moveConnect4(column) : { ok: false, error: 'Accès refusé.' });
@@ -2486,10 +2642,35 @@ function registerIpc() {
   ipcMain.handle('app:version', () => packageInfo.version);
   // your PC itself, from her chat: settings, what's left, sound, snip, windows, theme, power, and
   // taking care of it (what slows it, space, startup, updates, devices, setups, game mode, internet)
-  ipcMain.handle('pc:do', (_e, req) => Promise.resolve(system.act(req, {
-    display: targetDisplay(),
-    progress: (p) => overlay?.webContents.send('pc:progress', p), // what takes a while: in her ticker
-  })).catch(() => null));
+  ipcMain.handle('pc:do', async (_e, req) => {
+    const request = req && typeof req === 'object' ? req : {};
+    // Volume is the first reversible system action: read the level it had before,
+    // so it can be put back once the change succeeded.
+    const settingLevel = request.action === 'volume' && Number.isFinite(request.level);
+    const before = settingLevel
+      ? await Promise.resolve(system.act({ action: 'volume' })).catch(() => null)
+      : null;
+    const result = await Promise.resolve(system.act(request, {
+      display: targetDisplay(),
+      progress: (p) => overlay?.webContents.send('pc:progress', p), // what takes a while: in her ticker
+    })).catch(() => null);
+    if (settingLevel && Number.isFinite(before?.level) && result) {
+      actionGuard.rememberUndo({
+        label: `volume ${before.level} %`,
+        undo: () => system.act({ action: 'volume', level: before.level }).catch(() => false),
+      });
+      rebuildTray();
+    }
+    // Placing a window leaves it where it is; the system layer hands back an
+    // inverse that stays in the guard, never in the IPC reply.
+    if (typeof result?.undo === 'function') {
+      const { undo, ...reply } = result;
+      actionGuard.rememberUndo({ label: `fenêtre ${reply.name || request.name || ''}`.trim(), undo });
+      rebuildTray();
+      return reply;
+    }
+    return result;
+  });
   // how long since you last touched the keyboard or the mouse, in seconds (her health breaks)
   ipcMain.handle('pc:idle', () => powerMonitor.getSystemIdleTime());
   ipcMain.handle('pc:cpu', () => cpuLoad());
@@ -2740,6 +2921,24 @@ function registerIpc() {
       return { ok: true, mod: modSummary(mod) };
     } catch (err) { return { ok: false, error: err?.message || String(err) }; }
   });
+  ipcMain.handle('mods:export', async (event, id) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Access denied.' };
+    try {
+      const modId = String(id || '');
+      const mod = dataModsNow().list().find((item) => item.id === modId);
+      if (!mod || mod.problem) throw new Error(mod?.problem || 'The mod is unavailable for export.');
+      const { canceled, filePath } = await dialog.showSaveDialog(overlay || undefined, {
+        title: text3('Exporter un mod','Export a data mod','Экспорт мода'),
+        defaultPath: path.join(app.getPath('documents'), `${modId}.capri-mod`),
+        filters: [{ name: 'Capri data mod', extensions: ['capri-mod'] }],
+      });
+      if (canceled || !filePath) return { ok: false, canceled: true };
+      const target = filePath.toLowerCase().endsWith('.capri-mod') ? filePath : `${filePath}.capri-mod`;
+      return dataModsNow().exportMod(modId, target);
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
   ipcMain.handle('mods:uninstall', (_e, id) => {
     try {
       const result = dataModsNow().uninstall(String(id || ''));
@@ -2810,8 +3009,15 @@ function registerIpc() {
     return { ok: !reason, reason: reason || null };
   });
   // the window she has taken over (possession.js): hold it, move it, let go; it goes back where it was
-  ipcMain.handle('window:grab', (_e, id) => (Number.isSafeInteger(id) && mover ? mover.grab(id) : { ok: false, why: 'unknown' }));
-  ipcMain.on('window:move', (_e, m) => { if (mover && Number.isSafeInteger(m?.id)) mover.move(m.id, Number(m.x), Number(m.y)); });
+  ipcMain.handle('window:grab', (_e, id) => {
+    if (actionGuard.stopped()) return { ok: false, why: 'stopped' };
+    return Number.isSafeInteger(id) && mover ? mover.grab(id) : { ok: false, why: 'unknown' };
+  });
+  ipcMain.on('window:move', (_e, m) => {
+    if (!mover || !Number.isSafeInteger(m?.id)) return;
+    if (actionGuard.stopped()) { mover.release(m.id, { restore: true }); return; }
+    mover.move(m.id, Number(m.x), Number(m.y));
+  });
   ipcMain.on('window:release', (_e, m) => { if (mover && Number.isSafeInteger(m?.id)) mover.release(m.id, { restore: m.restore !== false }); });
   // talking to her (chat.js): is Ollama there, with a model to talk with
   ipcMain.handle('chat:status', async () => {
@@ -3154,10 +3360,44 @@ function registerIpc() {
   const handsOn = () => config.load().hands === true;
   ipcMain.handle('hands:window', (_e, { op, name }) => (handsOn() ? control.windowOp(op, name).then((n) => n, (err) => ({ error: { message: err.message, code: err.code } })) : { error: { code: 'off' } }));
   ipcMain.handle('hands:desktop', () => (handsOn() ? control.showDesktop().then(() => true, () => false) : false));
-  ipcMain.handle('hands:type', (_e, { text, into }) => (handsOn() && config.load().handsType ? control.type(text, into).then(() => true, (err) => ({ error: { message: err.message, code: err.code } })) : { error: { code: 'off' } }));
+  // Typing goes through the same guard as desktop-control clicks: a stopped guard,
+  // the locked profile and the hourly limit all refuse it, and the journal learns
+  // which window was aimed at, never the text itself.
+  // The one place a typed action asks the guard: only once typing is on, and the
+  // refusal is recorded with the window aimed at, never the text.
+  const typingRefusal = (target) => {
+    const gate = actionGuard.authorize();
+    if (gate.ok) return null;
+    actionGuard.record({ kind: 'type', origin: 'hands', target, outcome: 'refused', reason: gate.reason });
+    return gate.reason;
+  };
+  ipcMain.handle('hands:type', async (_e, { text, into } = {}) => {
+    if (!handsOn() || !config.load().handsType) return { error: { code: 'off' } };
+    const target = String(into || '').trim().slice(0, 60);
+    const refused = typingRefusal(target);
+    if (refused) return { error: { code: refused, message: refusalMessage(refused) } };
+    try {
+      await control.type(text, into);
+      actionGuard.record({ kind: 'type', origin: 'hands', target, outcome: 'executed' });
+      return true;
+    } catch (err) {
+      actionGuard.record({ kind: 'type', origin: 'hands', target, outcome: 'failed', reason: err?.code || 'action-failed' });
+      return { error: { message: err?.message || String(err), code: err?.code } };
+    }
+  });
   ipcMain.handle('hands:prepare', async (_e, request) => {
     if (!handsOn() || !config.load().handsType) throw Object.assign(new Error('off'), { code: 'off' });
-    return control.prepareMessage(request);
+    const target = String(request?.app || request?.chat || '').trim().slice(0, 60);
+    const refused = typingRefusal(target);
+    if (refused) throw Object.assign(new Error(refusalMessage(refused)), { code: refused });
+    try {
+      const prepared = await control.prepareMessage(request);
+      actionGuard.record({ kind: 'type', origin: 'hands', target, outcome: 'executed' });
+      return prepared;
+    } catch (err) {
+      actionGuard.record({ kind: 'type', origin: 'hands', target, outcome: 'failed', reason: err?.code || 'action-failed' });
+      throw err;
+    }
   });
   ipcMain.handle('hands:send', (_e, prepared) => (handsOn() && config.load().handsType
     ? control.sendPrepared(prepared).then(() => true, (err) => ({ error: { message: err.message, code: err.code } }))
@@ -3381,6 +3621,14 @@ function main() {
       onDebug: DEV ? debugHandler : null,
     });
     globalShortcut.register('Control+Alt+C', () => toggleVisible());
+    // One key stops every desktop action, wherever the user is; the tray offers
+    // the same stop and the way back.
+    globalShortcut.register('Control+Alt+X', () => {
+      if (actionGuard.stopped()) actionGuard.resume();
+      else stopDesktopActions();
+      if (DEV) console.log(`[capri] actions: ${actionGuard.stopped() ? 'stopped' : 'resumed'}`);
+      rebuildTray();
+    });
     llm.restoreClaude(readMemory().claude);
     watchMedia();
     watchPresence();

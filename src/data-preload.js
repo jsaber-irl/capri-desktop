@@ -7,6 +7,13 @@ contextBridge.exposeInMainWorld('dataTools', Object.freeze({
   exportMarkdown: (selected) => ipcRenderer.invoke('data-tools:export', Array.isArray(selected) ? selected : []),
   clearCategory: (category) => ipcRenderer.invoke('data-tools:clear-category', String(category || '')),
   deleteEntry: (category, id) => ipcRenderer.invoke('data-tools:delete-entry', String(category || ''), String(id || '')),
-  setRetention: (days) => ipcRenderer.invoke('data-tools:set-retention', Number(days)),
+  previewRetention: (request = {}) => ipcRenderer.invoke('data-tools:preview-retention', {
+    days: request.days === '' || request.days === null ? '' : Number(request.days),
+    category: String(request.category || ''),
+  }),
+  setRetention: (days, category = '') => ipcRenderer.invoke('data-tools:set-retention', {
+    days: days === '' || days === null ? '' : Number(days),
+    category: String(category || ''),
+  }),
   purgeAll: () => ipcRenderer.invoke('data-tools:purge-all'),
 }));

@@ -7,7 +7,44 @@ const exportChoices = [
   ['bond','Mémoire de lien'], ['reminders','Rappels'], ['preferences','Préférences (sans clés secrètes ni chemins privés)'],
 ];
 let folder = '';
-document.getElementById('save-retention').addEventListener('click',async()=>{const result=await api.setRetention(document.getElementById('retention').value);say(result.ok?`Politique enregistrée. ${result.expired} entrée(s) expirée(s), suppression vérifiée : ${result.verified?'oui':'non'}.`:result.error);refresh();});
+let structuredPolicy = null;
+const retention = document.getElementById('retention');
+const retentionScope = document.getElementById('retention-scope');
+const retentionPreview = document.getElementById('retention-preview');
+function retentionRequest() {
+  const category = retentionScope.value;
+  const value = retention.value;
+  if (category && value === '') return { days: '', category };
+  return { days: value === '' ? 0 : Number(value), category };
+}
+function syncRetention() {
+  retention.querySelector('option[value=""]').disabled = !retentionScope.value;
+  if (!structuredPolicy) return;
+  if (!retentionScope.value) retention.value = String(structuredPolicy.retentionDays || 0);
+  else {
+    const value = structuredPolicy.retentionByCategory?.[retentionScope.value];
+    retention.value = value === undefined || value === null ? '' : String(value);
+  }
+  retentionPreview.textContent = '';
+}
+retentionScope.addEventListener('change', syncRetention);
+document.getElementById('preview-retention').addEventListener('click', async () => {
+  const result = await api.previewRetention(retentionRequest());
+  if (!result.ok) return say(result.error || 'Aperçu impossible.');
+  const detail = Object.entries(result.byCategory || {}).map(([category, count]) => `${category} ${count}`).join(', ');
+  retentionPreview.textContent = result.total
+    ? `${result.total} entrée(s) seraient supprimées (${detail}). Rien n’a été supprimé.`
+    : 'Aucune entrée ne serait supprimée avec cette politique.';
+});
+document.getElementById('save-retention').addEventListener('click', async () => {
+  const request = retentionRequest();
+  const preview = await api.previewRetention(request);
+  if (!preview.ok) return say(preview.error || 'Aperçu impossible.');
+  if (preview.total && !confirm(`${preview.total} entrée(s) mémoire seraient supprimées. Continuer ?`)) return;
+  const result = await api.setRetention(request.days, request.category);
+  say(result.ok ? `Politique enregistrée. ${result.expired} entrée(s) expirée(s), suppression vérifiée : ${result.verified ? 'oui' : 'non'}.` : result.error);
+  refresh();
+});
 function say(message) { status.textContent = message; }
 function checkbox(id, label, parent) {
   const wrap = document.createElement('label'); wrap.className='choice';
@@ -57,7 +94,8 @@ async function refresh() {
     if(['conversations','structured-memory','bond','reminders','preferences'].includes(category.id)) { const del=document.createElement('button');del.className='danger';del.textContent='Effacer';del.addEventListener('click',async()=>{if(!confirm(`Effacer toute la catégorie « ${category.label} » ?`))return;const cleared=await api.clearCategory(category.id);say(cleared.verified?`Données ${category.id} supprimées et vérifiées.`:cleared.error||'Suppression non vérifiée.');refresh();});row.append(del); }
     inventory.append(row);
   }
-  document.getElementById('retention').value=String(result.categories.find((item)=>item.id==='structured-memory')?.retentionDays||0);
+  structuredPolicy = result.categories.find((item)=>item.id==='structured-memory') || null;
+  syncRetention();
 }
 document.getElementById('purge').addEventListener('click',async()=>{
   if(!confirm('Purger tout le contenu local de Capri, y compris ses préférences, rappels, sons et composants téléchargés ? Capri redémarrera ensuite.'))return;

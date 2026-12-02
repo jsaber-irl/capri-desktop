@@ -37,6 +37,10 @@ test('parses Linux X11 window titles and application classes from wmctrl output'
     id: '0x03e00007',
     app: 'google-chrome.Google-chrome',
     title: 'ChatGPT - New chat',
+    x: 0,
+    y: 0,
+    w: 1280,
+    h: 800,
   }]);
   assert.deepEqual(parseLinuxWindows('not a wmctrl row'), []);
 });

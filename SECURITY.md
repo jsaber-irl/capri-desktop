@@ -36,7 +36,12 @@ export use native dialogs; autosaves stay in Capri's user-data directory.
 
 The file browser is a separate sandboxed window with its own preload. Its Main handlers verify the
 editor's `webContents` and main frame, and the renderer supplies only absolute paths for listing,
-reading, previewing, opening externally and creating a folder. Main resolves each path, requires it
+reading, previewing, opening externally and creating a folder. An image copy is accepted only as a
+PNG data URL (30 MB decoded maximum), is always written with a `.png` name from a native save
+dialog, and never overwrites the original under another format. A PDF is read in the same sandboxed
+window with a locally served pdf.js; page rotations and deletions are applied with the local
+`pdf-lib` to a **new file** chosen in a native save dialog, and the opened PDF is never written
+back. No PDF bytes leave the computer. Main resolves each path, requires it
 to exist, and distinguishes directories from files; folder creation accepts one plain name (no
 separators, no `.`/`..`, no control characters, no existing target) inside the folder being browsed.
 There is no delete, rename or move operation. Every file opens and can be edited, whatever its type
@@ -184,8 +189,31 @@ upgrade does not silently change an existing user's choice.
   ticker, speech synthesis, reactions, and mood updates until it is turned off. While it is on,
   ordinary panel dialogue is not displayed, but a coding-assistant permission request, a chat or a
   configuration panel you open yourself still appear (and that chat is spoken), while her automatic
-  guides stay paused; the top-right reminder notice continues as well. All other panel dialogue
+  guides stay paused;   the top-right reminder notice continues as well. All other panel dialogue
   resumes when the mode is turned off.
+- Voice effects (pitch, speed, robot, glitch, layers) are validated and stored
+  locally in `config.json`; they change the audio graph in the renderer and send
+  nothing. The system voice receives pitch and speed only.
+- Desktop actions are gated by one local guard before any click or typed text is sent. The saved
+  `actionProfile` (`locked`, `cautious`, `normal`, `autonomous`, `unlimited`) sets an hourly limit on
+  executed actions (`unlimited` removes it); `actionExclusions` lists screen rectangles where a click
+  is refused, drawn from the tray's **Définir une zone d’exclusion…** overlay. `Ctrl+Alt+X` or the
+  tray's action menu stops a pending plan, the virtual cursor, further clicks and typing until the
+  user resumes. **Voir le journal des actions…** opens a separate sandboxed window that can
+  read the newest 500 entries and export them through a native save dialog to a JSON file
+  (mode 0600) containing only `at`, `kind`, `origin`, `target`, `outcome` and `reason`;
+  clearing stays in the tray menu. Each attempted action is appended to
+  `action-journal.json` in Capri's user-data folder (mode 0600, at most 500 entries) with its kind,
+  origin, a short target label, the outcome and a reason code. The journal never contains page
+  text, typed values, file contents, API keys, or clipboard data. Reversible actions keep their
+  inverse in memory only (at most 20, for five minutes, never written to disk or sent over IPC);
+  the tray's **Undo the last action** runs it and records an `undo` entry. Volume changes and the
+  placement of a window she arranged can be undone; the guard is consulted for typing only when
+  typing is enabled, and a refusal distinguishes a global stop, the locked profile and the hourly
+  limit. Undo is allowed while actions are stopped and does not count toward the hourly limit. The same
+  stop puts back a window held by window possession and refuses a new grab until resume; PC-care
+  jobs keep their own confirmation and are not interrupted mid-run. The guard adds no network request
+  and does not replace the operating-system permission checks.
 - Application, website, music, and file opening can happen after a direct user request. These
   operations may launch applications or open user-selected content.
 - Downloaded runtimes, models, voices, and packages run with the user's operating-system
@@ -213,8 +241,9 @@ for that service. Local Ollama, Piper, and Chatterbox can keep those requests on
 their components have been installed.
 
 The **Data and privacy** window can inventory local categories, import/export Markdown, delete
-individual entries or categories, configure retention for dated structured-memory entries, and
-request a full purge. A purge removes and verifies files under Capri's Electron `userData` directory;
+individual entries or categories, configure retention for dated structured-memory entries (globally
+or per category, with an **Aperçu** that only counts the entries a policy would remove before
+anything is deleted), and request a full purge. A purge removes and verifies files under Capri's Electron `userData` directory;
 it does not inspect operating-system backups, external/synced copies, or locations outside that
 directory. Capri reports failures rather than claiming a verified purge when files remain or cannot
 be accessed. A successful purge restarts the application because its configuration and local state
@@ -226,9 +255,11 @@ processes, terminating applications, injecting code, or changing game settings. 
 a performance guarantee for every game or desktop environment.
 
 Desktop notifications can expose reminder text in the operating system's notification history or
-lock-screen preview, depending on system settings. Window-title checks for AI jealousy are local;
-macOS requires System Events Automation permission, and Linux uses `wmctrl` on X11 when available.
-Page closing is Windows-only.
+lock-screen preview, depending on system settings. Window titles and bounds are read locally, on
+macOS through System Events (Automation permission required) and on Linux through `wmctrl` on X11
+when available, to let her perch on and sit on windows as well as to check for rival AIs; the list
+stays inside the app (the overlay and the tray's **Sit on a window** menu), is never sent anywhere,
+and the reading stops while she rests deeply. Page closing is Windows-only.
 
 ## Local services and hooks
 

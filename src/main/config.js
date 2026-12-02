@@ -51,6 +51,7 @@ const DEFAULTS = {
   gameMode: null,    // game mode on: { plan, closed, since }, to put everything back after
   gamingMode: false, // quiet presence: user-enabled, local and never detects or controls games
   memoryRetentionDays: 0, // 0: keep personal memories until the user removes them
+  memoryRetentionByCategory: {}, // { fact, preference, goal, note }: days overriding memoryRetentionDays
   updateMode: 'automatic', // automatic checks/downloads, manual, or fully disabled
   lastUpdateInstalled: '', // shown as a success state after the new app starts
   // her character (mood.js, life.js, themes.js, speech.js)
@@ -70,6 +71,11 @@ const DEFAULTS = {
   ttsModel: '',      // its model (empty: tts.js DEFAULTS)
   ttsUrl: '',        // 'custom': an OpenAI-compatible speech server (http://127.0.0.1:8000/v1)
   ttsFx: true,       // her "many minds" effect on a speech service's voice
+  voiceEffects: true, // timbre effects below are applied (off: no retouch)
+  voicePitch: 1,     // pitch multiplier (0.6..1.6)
+  voiceRobot: 0,     // ring-modulation amount (0..1)
+  voiceGlitch: 0,    // bit-crush/tremolo amount (0..1)
+  voiceLayers: false, // two quiet copies, one higher and one lower
   chatterboxDir: '', // 'chatterbox': its folder ('' she looks for one with "chatterbox" in its name next to her)
   chatterboxAuto: true, // she starts it with herself and stops it when she quits (off: only an address of your own)
   chatterboxUrl: '', // an already running Chatterbox server of your own (http://127.0.0.1:8004/v1): then she starts nothing
@@ -100,6 +106,8 @@ const DEFAULTS = {
   handsType: true,   // she may type (messages, text); off: only open/close/arrange windows
   computerControl: false, // explicit click control from the local virtual-cursor panel; user-enabled only
   computerControlPreview: false, // show the compact upper-right screen preview while desktop control is enabled
+  actionProfile: 'cautious', // what desktop actions are allowed: 'locked', 'cautious' (20 an hour), 'normal' (60), 'autonomous' (200) or 'unlimited'
+  actionExclusions: [], // screen rectangles ({ x, y, width, height } in display coordinates) no guarded click may land in
   macAutomationGranted: {}, // Apple Events targets already authorised ({ spotify: true, deezer: true… }): shown as authorised when the macOS permissions window opens
   ears: false,       // she listens to your microphone and writes down what you say (stt.js, ears.js)
   sttEngine: 'groq', // who turns your voice into text: 'groq', 'openai' or 'custom' (OpenAI-compatible)

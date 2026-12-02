@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('computerControl', Object.freeze({
   proposeClick: (instruction) => ipcRenderer.invoke('computer-control:propose-click', String(instruction || '').slice(0, 300)),
   confirmClick: (id) => ipcRenderer.invoke('computer-control:confirm-click', String(id || '')),
   cancel: () => ipcRenderer.invoke('computer-control:cancel'),
+  stop: () => ipcRenderer.invoke('computer-control:stop'),
+  guardStatus: () => ipcRenderer.invoke('computer-control:guard-status'),
   click: (point) => ipcRenderer.invoke('computer-control:click', point),
   onTask: on('computer-control:task'),
   onDecision: on('computer-control:decision'),

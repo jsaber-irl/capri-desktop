@@ -69,6 +69,14 @@ body { overflow-y: auto; }
 #groups .group { background: var(--ink); }
 
 #voiceChoices { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+.voice-fx summary { cursor: pointer; }
+.voice-fx summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.voice-fx__row { display: grid; grid-template-columns: 92px minmax(120px, 1fr) 42px; gap: 8px; align-items: center; margin: 5px 0; font-size: 12px; }
+.voice-fx__row input { width: 100%; accent-color: var(--green); }
+.voice-fx__row output { font: 600 11px 'JetBrains Mono', monospace; color: var(--green); text-align: right; }
+.voice-fx__checks { margin: 8px 0 4px; }
+.voice-fx[data-active='false'] .voice-fx__row { opacity: .45; }
+#voiceEffectsState { min-height: 0; }
 
 .check { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; cursor: pointer; margin-bottom: 2px; }
 .check input { accent-color: var(--green); width: 16px; height: 16px; }

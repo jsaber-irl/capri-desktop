@@ -541,6 +541,12 @@ test('listMacWindows parses window output or reports a blocked System Events req
   assert.equal(resOk.windows[1].app, 'Terminal');
   assert.equal(resOk.windows[1].title, 'zsh');
 
+  // The front application is metadata, not a window; the window count stays exact.
+  const mockStdoutWithFront = 'FRONT:::TextEdit\n' + mockStdout;
+  const resFront = await listMacWindows({ exec: (_cmd, _args, _opts, cb) => cb(null, mockStdoutWithFront), platform: 'darwin' });
+  assert.equal(resFront.frontApp, 'TextEdit');
+  assert.equal(resFront.windows.length, 2);
+
   // Permission error (-1743)
   const mockExecDenied = (_cmd, _args, _opts, cb) => cb(new Error('execution error: -1743: Not permitted'));
   const resDenied = await listMacWindows({ exec: mockExecDenied, platform: 'darwin' });

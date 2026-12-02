@@ -78,7 +78,7 @@ test('opens a text file, and saves it back where it was', async () => {
   assert.equal(opened.path, file);
   assert.equal(opened.text, '# Salut\nligne deux\n');
   assert.equal(opened.binary, false);
-  assert.equal(t.window().title, 'Capri // note.md');
+  assert.equal(t.window().title, 'Capri // Fichiers');
 
   const saved = await t.handlers['editor:save'](t.event(), '# Salut\nmodifié\n');
   assert.deepEqual(saved, { ok: true, path: file });
@@ -100,7 +100,7 @@ test('a file that never had a path is written through Save As; cancelling it wri
   const saved = await t.handlers['editor:save'](t.event(), 'brouillon');
   assert.deepEqual(saved, { ok: true, path: copy });
   assert.equal(fs.readFileSync(copy, 'utf8'), 'brouillon');
-  assert.equal(t.window().title, 'Capri // copie.txt');
+  assert.equal(t.window().title, 'Capri // Fichiers');
 
   // now it has a path: Save goes straight back there, without a dialog
   t.dialog.save = { canceled: true };

@@ -590,6 +590,9 @@ function listMacWindows({ exec = cp.execFile, platform = process.platform } = {}
   const script = `
 tell application "System Events"
   set output to ""
+  try
+    set output to "FRONT:::" & (name of first process whose frontmost is true) & "\n"
+  end try
   set procList to (every process whose visible is true and background only is false)
 
   repeat with p in procList
@@ -651,9 +654,10 @@ end tell
       }
 
       const lines = String(stdout || '').split('\n').filter(Boolean);
+      const frontApp = lines.find((line) => line.startsWith('FRONT:::'))?.slice(8).trim() || '';
       const seenIds = new Map();
 
-      const windows = lines.map((line) => {
+      const windows = lines.filter((line) => !line.startsWith('FRONT:::')).map((line) => {
         const [app, title, x, y, w, h] = line.split(':::');
 
         const key = `${(app || 'Unknown').trim()}::${(title || '').trim()}`;
@@ -675,6 +679,7 @@ end tell
       return resolve({
         ok: true,
         windows,
+        frontApp,
       });
     });
   });

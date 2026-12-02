@@ -45,7 +45,14 @@ function createDataWindow({ BrowserWindow, ipcMain, dialog, preload, protocolUrl
     if(!['conversations','structured-memory','bond','reminders'].includes(String(category)))return {ok:false,error:'Catégorie inconnue.'};
     return tools.deleteEntry(String(category),String(id).slice(0,100));
   });
-  ipcMain.handle('data-tools:set-retention', (event, days) => owns(event) ? tools.setRetention(days) : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('data-tools:preview-retention', (event, request = {}) => owns(event)
+    ? tools.previewRetention({ days: request?.days, category: String(request?.category || '') })
+    : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('data-tools:set-retention', (event, request = {}) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    const value = request && typeof request === 'object' ? request : { days: request, category: '' };
+    return tools.setRetention(value.days, String(value.category || ''));
+  });
   ipcMain.handle('data-tools:purge-all', async (event) => {
     if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
     const answer = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Annuler', 'Purger et redémarrer'], defaultId: 0, cancelId: 0, message: 'Purger toutes les données locales de Capri ?', detail: `Cette action supprime tout le contenu de ${app.getPath('userData')}, y compris réglages, rappels, mémoires, sons utilisateur et composants téléchargés. Les sauvegardes externes et données hors de ce dossier ne sont pas incluses.` });

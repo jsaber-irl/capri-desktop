@@ -13,6 +13,7 @@ const { table } = require('./hub-lines');
 const prepareLines = require('./prepare-lines');
 const profiles = require('./profiles');
 const { sameModel } = require('./provision');
+const { normalizeVoicePatch } = require('./voice-settings');
 
 const GB = 1024 ** 3;
 
@@ -32,7 +33,7 @@ const CLOUD = [
 const VOICES = ['piper', 'chatterbox', 'system', 'openai', 'elevenlabs', 'fish'];
 const MINDS = ['ollama', 'cloud', 'skip'];
 
-const SECTIONS = new Set(['manage']); // the places of the page a button elsewhere can open it at
+const SECTIONS = new Set(['manage', 'voice']); // the places of the page a button elsewhere can open it at
 
 function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config, updateConfig, lang, connect, saveVoiceKey, keyPages, voiceKeyPages = {}, cleanup = null, uninstall = null, mind = null, protocolUrl, onClosed }) {
   let win = null;
@@ -72,7 +73,11 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
       voiceKeys: { openai: Boolean(cfg.apiKeys?.openai), elevenlabs: Boolean(cfg.apiKeys?.elevenlabs), fish: Boolean(cfg.apiKeys?.fish) },
       node: { auto: cfg.autoNode !== false },
       tune: mind ? mind.status() : null,
-      current: { provider: cfg.provider, chatModel: cfg.chatModel, ttsEngine: cfg.ttsEngine || 'system', customUrl: cfg.customUrl || '' },
+      current: {
+        provider: cfg.provider, chatModel: cfg.chatModel, ttsEngine: cfg.ttsEngine || 'system', customUrl: cfg.customUrl || '',
+        voiceEffects: cfg.voiceEffects !== false, voicePitch: cfg.voicePitch ?? 1, ttsRate: cfg.ttsRate ?? 1,
+        voiceRobot: cfg.voiceRobot ?? 0, voiceGlitch: cfg.voiceGlitch ?? 0, voiceLayers: cfg.voiceLayers === true,
+      },
       snapshot: provision.snapshot(),
     };
   }
@@ -180,6 +185,16 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
     if (url) shell.openExternal(url);
   });
   ipcMain.handle('hub:voiceKey', (_e, { engine, key } = {}) => saveVoiceKey({ engine, key: String(key || '').trim() }));
+  ipcMain.handle('hub:voiceEffects', (_e, patch = {}) => {
+    const next = normalizeVoicePatch(patch);
+    if (!Object.keys(next).length) return { ok: false, error: 'Réglage de voix invalide.' };
+    updateConfig(next);
+    const cfg = config.load();
+    return { ok: true, effects: {
+      voiceEffects: cfg.voiceEffects !== false, voicePitch: cfg.voicePitch ?? 1, ttsRate: cfg.ttsRate ?? 1,
+      voiceRobot: cfg.voiceRobot ?? 0, voiceGlitch: cfg.voiceGlitch ?? 0, voiceLayers: cfg.voiceLayers === true,
+    } };
+  });
   ipcMain.handle('hub:apply', (_e, choice) => apply(choice));
   ipcMain.handle('hub:retry', () => {
     provision.run();

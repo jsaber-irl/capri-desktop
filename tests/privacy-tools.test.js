@@ -66,6 +66,37 @@ test('retention deletes only dated structured entries beyond the chosen local po
   const result=f.tools.setRetention(30);assert.equal(result.expired,1);assert.ok(result.verified);assert.equal(f.structuredMemory.list().length,1);assert.equal(f.getConfig().memoryRetentionDays,30);
 });
 
+test('a memory category can expire on its own policy, after a preview that removes nothing', (t)=>{
+  const f=fixture(t);const storeFile=path.join(f.dir,'structured-memory.json');const entries=JSON.parse(fs.readFileSync(storeFile,'utf8'));
+  entries.entries.push(
+    {id:'old-fact',category:'fact',content:'old fact',createdAt:new Date(Date.now()-400*86400000).toISOString()},
+    {id:'old-note',category:'note',content:'old note',createdAt:new Date(Date.now()-40*86400000).toISOString()},
+  );
+  fs.writeFileSync(storeFile,JSON.stringify(entries));
+  const before=f.structuredMemory.list().length;
+  const preview=f.tools.previewRetention({days:365,category:'fact'});
+  assert.equal(preview.ok,true);assert.equal(preview.total,1);assert.equal(preview.byCategory.fact,1);
+  assert.equal(f.structuredMemory.list().length,before,'a preview never deletes');
+  const applied=f.tools.setRetention(365,'fact');
+  assert.equal(applied.expired,1);assert.ok(applied.verified);assert.equal(applied.byCategory.fact,1);
+  assert.equal(f.structuredMemory.list().some((entry)=>entry.id==='old-fact'),false);
+  assert.equal(f.structuredMemory.list().some((entry)=>entry.id==='old-note'),true,'other categories keep the general policy');
+  assert.equal(f.getConfig().memoryRetentionByCategory.fact,365);
+  assert.deepEqual(f.tools.previewRetention({days:'',category:'fact'}),{ok:true,total:0,byCategory:{},scope:'fact',inherit:true,days:''});
+  assert.equal(f.tools.previewRetention({days:30,category:'unknown'}).ok,false);
+  assert.equal(f.tools.setRetention(31,'note').ok,false);
+});
+
+test('inventory reports the calculated expiry of a dated structured memory', (t)=>{
+  const f=fixture(t);const storeFile=path.join(f.dir,'structured-memory.json');const entries=JSON.parse(fs.readFileSync(storeFile,'utf8'));
+  const created=new Date(Date.now()-10*86400000).toISOString();entries.entries[0].createdAt=created;fs.writeFileSync(storeFile,JSON.stringify(entries));
+  f.tools.setRetention(30,'fact');
+  const row=f.tools.inventory().find((item)=>item.id==='structured-memory');
+  assert.equal(row.retentionByCategory.fact,30);
+  assert.equal(row.entries[0].retentionDays,30);
+  assert.equal(row.entries[0].expiresAt,new Date(Date.parse(created)+30*86400000).toISOString());
+});
+
 test('full purge removes and verifies all contents within the user data directory', (t)=>{
   const f=fixture(t);fs.mkdirSync(path.join(f.dir,'sounds'),{recursive:true});fs.writeFileSync(path.join(f.dir,'sounds','mine.mp3'),'x');
   const result=f.tools.purgeAll();assert.ok(result.ok);assert.ok(result.verified);assert.deepEqual(fs.readdirSync(f.dir),[]);assert.ok(result.limitations.length);

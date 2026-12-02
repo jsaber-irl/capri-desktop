@@ -9,6 +9,9 @@ const IMPORTABLE = new Set(['structured-memory']);
 const MAX_IMPORT_FILES = 250;
 const MAX_MARKDOWN_BYTES = 256 * 1024;
 const MAX_MARKDOWN_DEPTH = 20;
+const MEMORY_CATEGORIES = Object.freeze(['fact', 'preference', 'goal', 'note']);
+const RETENTION_CHOICES = new Set([0, 30, 90, 365, 730, 3650]);
+const DAY_MS = 86400000;
 
 function safeName(value) {
   return String(value || 'note').replace(/[^\p{L}\p{N}._ -]/gu, '_').replace(/[. ]+$/g, '').slice(0, 100) || 'note';
@@ -16,6 +19,26 @@ function safeName(value) {
 function digest(value) { return crypto.createHash('sha256').update(String(value ?? '')).digest('hex').slice(0, 16); }
 
 function createPrivacyTools({ userData, structuredMemory, config, readMemory, writeMemory = () => {}, readBond, saveBond = () => {}, clearConversations, clearBond, onConversationsChanged = () => {}, onBondChanged = () => {}, fsx = fs }) {
+  const policyDays = (value) => (RETENTION_CHOICES.has(Number(value)) ? Number(value) : 0);
+  const overrides = (cfg) => (cfg.memoryRetentionByCategory && typeof cfg.memoryRetentionByCategory === 'object' && !Array.isArray(cfg.memoryRetentionByCategory)
+    ? cfg.memoryRetentionByCategory : {});
+  const categoryRetention = (category, cfg = config.load()) => {
+    const map = overrides(cfg);
+    return Object.hasOwn(map, category) ? policyDays(map[category]) : policyDays(cfg.memoryRetentionDays);
+  };
+  const expiryAt = (entry, cfg) => {
+    const days = categoryRetention(entry.category, cfg);
+    const created = Date.parse(entry.createdAt);
+    return days > 0 && Number.isFinite(created) ? new Date(created + days * DAY_MS).toISOString() : null;
+  };
+  const retentionSummary = (cfg) => {
+    const map = overrides(cfg);
+    const adjusted = MEMORY_CATEGORIES.filter((category) => Object.hasOwn(map, category));
+    const base = retentionLabel(policyDays(cfg.memoryRetentionDays));
+    return adjusted.length
+      ? `Politique générale : ${base} Ajustements par catégorie : ${adjusted.map((category) => `${category} ${policyDays(map[category]) ? `${policyDays(map[category])} j` : 'manuel'}`).join(', ')}.`
+      : base;
+  };
   const known = {
     config: path.join(userData, 'config.json'),
     conversations: path.join(userData, 'memory.json'),
@@ -38,7 +61,7 @@ function createPrivacyTools({ userData, structuredMemory, config, readMemory, wr
     if (bond.talks || bond.level || bond.days) bondEntries.push({content:JSON.stringify({talks:bond.talks||0,days:bond.days||0,level:bond.level||0,met:bond.met||null,style:bond.style||null,hours:bond.hours||null,tune:bond.tune||null},null,2),component:'Interaction statistics and learned preferences'});
     return [
       { id: 'conversations', label: 'Conversations', source: 'User conversations and assistant session', count: history.length + (memory.claude ? 1 : 0), entries: [...history.map((entry,index)=>({id:`${index}:${digest(JSON.stringify(entry))}`,content:entry.content,role:entry.role,createdAt:entry.createdAt||null,component:'Conversation'})), ...(memory.claude?[{id:'claude-session',content:JSON.stringify(memory.claude,null,2),role:'system',createdAt:null,component:'Claude session'}]:[])], storage: known.conversations, retention: 'Kept until manually deleted or the complete purge is requested.', ...fileInfo(known.conversations) },
-      { id: 'structured-memory', label: 'Structured memories', source: 'User entries or imported Markdown', count: memories.length, entries: memories.map((entry) => ({ ...entry, component:'Structured memory', storage: known.structured, retention: retentionLabel(cfg.memoryRetentionDays) })), storage: known.structured, retention: retentionLabel(cfg.memoryRetentionDays), retentionDays: Number(cfg.memoryRetentionDays)||0, ...fileInfo(known.structured) },
+      { id: 'structured-memory', label: 'Structured memories', source: 'User entries or imported Markdown', count: memories.length, entries: memories.map((entry) => ({ ...entry, component:'Structured memory', storage: known.structured, retention: retentionLabel(categoryRetention(entry.category, cfg)), retentionDays: categoryRetention(entry.category, cfg), expiresAt: expiryAt(entry, cfg) })), storage: known.structured, retention: retentionSummary(cfg), retentionDays: policyDays(cfg.memoryRetentionDays), retentionByCategory: { ...overrides(cfg) }, ...fileInfo(known.structured) },
       { id: 'bond', label: 'What Capri learned about you', source: 'Conversation-derived summaries and interaction statistics', count: bondEntries.length, entries: bondEntries, storage: known.bond, retention: 'Kept until manually deleted or learning is disabled.', ...fileInfo(known.bond) },
       { id: 'reminders', label: 'Reminders', source: 'User-created reminders', count: reminders.length, entries: reminders.map((item) => ({ id: item.id, text: item.text, createdAt: item.madeAt || null, expiresAt: item.at ? new Date(item.at).toISOString() : null, component: 'Reminders', storage: known.config })), storage: known.config, retention: 'Kept until reminder fires or is manually deleted.', ...fileInfo(known.config) },
       { id: 'preferences', label: 'Settings and preferences', source: 'User configuration (credential values masked)', count: Object.keys(cfg).length, entries: [{content:JSON.stringify(safeConfig,null,2),component:'Configuration'}], storage: known.config, retention: 'Kept until manually changed or the complete purge is requested.', ...fileInfo(known.config) },
@@ -179,16 +202,76 @@ function createPrivacyTools({ userData, structuredMemory, config, readMemory, wr
     if(category==='bond') { const current=readBond()||{};const [kind,indexText,expected]=String(id).split(':');const index=Number(indexText);const list=current.notes?.[kind];if(Array.isArray(list)){if(!Number.isInteger(index)||!list[index]||digest(list[index])!==expected)return {ok:false,error:'Cette entrée a changé. Actualisez la liste avant de la supprimer.'};const notes={...current.notes,[kind]:list.filter((_,i)=>i!==index)};saveBond({...current,notes});onBondChanged();const check=readBond();const verified=!check?.notes?.[kind]?.includes(list[index]);return {ok:verified,verified,category};}if(typeof list==='string'&&index===0&&digest(list)===expected){const notes={...current.notes,[kind]:''};saveBond({...current,notes});onBondChanged();const verified=readBond()?.notes?.[kind]==='';return {ok:verified,verified,category};}return {ok:false,error:'Entrée introuvable.'}; }
     return {ok:false,error:'Suppression individuelle indisponible pour cette catégorie.'};
   };
-  const applyRetention = () => {
-    const days=Math.max(0,Math.min(3650,Number(config.load().memoryRetentionDays)||0));
-    if(!days)return {ok:true,expired:0,policyDays:0,verified:true};
-    const cutoff=Date.now()-days*86400000;let expired=0;
-    for(const entry of structuredMemory.list())if(Number.isFinite(Date.parse(entry.createdAt))&&Date.parse(entry.createdAt)<cutoff){const result=structuredMemory.remove(entry.id);if(result.ok)expired++;}
-    return {ok:true,expired,policyDays:days,verified:!structuredMemory.list().some((entry)=>Number.isFinite(Date.parse(entry.createdAt))&&Date.parse(entry.createdAt)<cutoff)};
+  // What the current policy would remove now, without touching a single entry.
+  // `category` empty previews the global policy; a category previews that
+  // category only, `days: ''` meaning "inherit the general policy".
+  const retentionCandidates = ({ days, category = '' } = {}) => {
+    const cfg = config.load();
+    const scope = String(category || '');
+    if (scope && !MEMORY_CATEGORIES.includes(scope)) return { error: 'Catégorie de mémoire inconnue.' };
+    if (scope && (days === '' || days === null)) return { scope, inherit: true, cfg };
+    if (!RETENTION_CHOICES.has(Number(days))) return { error: 'Durée de conservation invalide.' };
+    return { scope, value: Number(days), cfg };
   };
-  const setRetention = (days) => {
-    const value=Number(days);if(![0,30,90,365,730,3650].includes(value))return {ok:false,error:'Durée de conservation invalide.'};
-    config.save({memoryRetentionDays:value});config.flush();return applyRetention();
+  const candidateDays = (entry, candidate) => {
+    const current = categoryRetention(entry.category, candidate.cfg);
+    if (candidate.inherit) return candidate.scope === entry.category ? policyDays(candidate.cfg.memoryRetentionDays) : current;
+    if (!candidate.scope) return Object.hasOwn(overrides(candidate.cfg), entry.category) ? current : candidate.value;
+    return entry.category === candidate.scope ? candidate.value : current;
+  };
+  const previewRetention = (request = {}) => {
+    const candidate = retentionCandidates(request);
+    if (candidate.error) return { ok: false, error: candidate.error };
+    const byCategory = {};
+    const now = Date.now();
+    let total = 0;
+    for (const entry of structuredMemory.list()) {
+      const days = candidateDays(entry, candidate);
+      const created = Date.parse(entry.createdAt);
+      if (days > 0 && Number.isFinite(created) && created + days * DAY_MS < now) {
+        total += 1;
+        byCategory[entry.category] = (byCategory[entry.category] || 0) + 1;
+      }
+    }
+    return { ok: true, total, byCategory, scope: candidate.scope, inherit: Boolean(candidate.inherit), days: candidate.inherit ? '' : candidate.value };
+  };
+  const applyRetention = () => {
+    const cfg = config.load();
+    const byCategory = {};
+    let expired = 0;
+    for (const entry of structuredMemory.list()) {
+      const days = categoryRetention(entry.category, cfg);
+      const created = Date.parse(entry.createdAt);
+      if (days > 0 && Number.isFinite(created) && created + days * DAY_MS < Date.now()) {
+        const result = structuredMemory.remove(entry.id);
+        if (result.ok) { expired += 1; byCategory[entry.category] = (byCategory[entry.category] || 0) + 1; }
+      }
+    }
+    const remaining = structuredMemory.list();
+    const verified = !remaining.some((entry) => {
+      const days = categoryRetention(entry.category, cfg);
+      const created = Date.parse(entry.createdAt);
+      return days > 0 && Number.isFinite(created) && created + days * DAY_MS < Date.now();
+    });
+    return { ok: true, expired, byCategory, policyDays: policyDays(cfg.memoryRetentionDays), byCategoryDays: { ...overrides(cfg) }, verified };
+  };
+  const setRetention = (days, category = '') => {
+    const scope = String(category || '');
+    if (scope && !MEMORY_CATEGORIES.includes(scope)) return { ok: false, error: 'Catégorie de mémoire inconnue.' };
+    const cfg = config.load();
+    const map = { ...overrides(cfg) };
+    if (scope && (days === '' || days === null)) {
+      delete map[scope];
+      config.save({ memoryRetentionByCategory: map });
+      config.flush();
+      return applyRetention();
+    }
+    const value = Number(days);
+    if (!RETENTION_CHOICES.has(value)) return { ok: false, error: 'Durée de conservation invalide.' };
+    if (scope) map[scope] = value;
+    config.save(scope ? { memoryRetentionByCategory: map } : { memoryRetentionDays: value });
+    config.flush();
+    return applyRetention();
   };
   const purgeAll = () => {
     const errors = [];
@@ -207,7 +290,7 @@ function createPrivacyTools({ userData, structuredMemory, config, readMemory, wr
     return { ok: remaining.length === 0 && errors.length === 0, verified: remaining.length === 0, location: userData, removed, remaining, errors,
       limitations: ['Les sauvegardes du système d’exploitation, les volumes synchronisés externes et les données placées hors du dossier userData ne sont pas inspectés.'] };
   };
-  return { inventory, previewMarkdown, exportToFolder, importMarkdown, clearCategory, deleteEntry, applyRetention, setRetention, purgeAll };
+  return { inventory, previewMarkdown, exportToFolder, importMarkdown, clearCategory, deleteEntry, previewRetention, applyRetention, setRetention, purgeAll, MEMORY_CATEGORIES: [...MEMORY_CATEGORIES] };
 }
 
 function retentionLabel(days) { return Number(days) > 0 ? `Suppression automatique après ${days} jour(s) pour les entrées datées; données sans date conservées jusqu’à suppression manuelle.` : 'Conservées jusqu’à suppression manuelle.'; }

@@ -8,6 +8,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { applyPdfEdits, MAX_BYTES: MAX_PDF_BYTES } = require('./pdf-edit');
 
 const FILTERS = [
   { name: 'Fichiers texte', extensions: ['txt', 'md', 'markdown', 'json', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'css', 'html', 'htm', 'xml', 'yml', 'yaml', 'toml', 'ini', 'conf', 'csv', 'log', 'svg', 'sh', 'ps1', 'py', 'c', 'h', 'cpp', 'rs', 'go', 'java'] },
@@ -66,7 +67,8 @@ function createEditorWindow({ BrowserWindow, ipcMain, dialog, shell = null, app 
   let allowClose = false;
 
   const owns = (event) => Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame);
-  const title = () => `Capri // ${currentPath ? path.basename(currentPath) : 'Fichiers'}`;
+  // the window keeps its own name whatever file is open (the path is in the page's breadcrumbs)
+  const title = () => 'Capri // Fichiers';
   const home = () => {
     try {
       return app?.getPath?.('home') || os.homedir();
@@ -273,7 +275,7 @@ function createEditorWindow({ BrowserWindow, ipcMain, dialog, shell = null, app 
       const filePath = file(target);
       const content = readAny(filePath);
       adopt(filePath, content.binary);
-      return { ok: true, path: filePath, ...content };
+      return { ok: true, path: filePath, kind: kindOf(path.basename(filePath), false), ...content };
     } catch (error) {
       return { ok: false, error: reason(error) };
     }
@@ -328,7 +330,7 @@ function createEditorWindow({ BrowserWindow, ipcMain, dialog, shell = null, app 
       const filePath = result.filePaths[0];
       const content = readAny(filePath);
       adopt(filePath, content.binary);
-      return { ok: true, path: filePath, ...content };
+      return { ok: true, path: filePath, kind: kindOf(path.basename(filePath), false), ...content };
     } catch (error) {
       return { ok: false, error: reason(error) };
     }
@@ -347,6 +349,63 @@ function createEditorWindow({ BrowserWindow, ipcMain, dialog, shell = null, app 
   });
 
   ipcMain.handle('editor:save-as', (event, text, binary) => saveAs(event, text, binary));
+
+  // Minimal PDF editing: the renderer sends the page rotations it shows and the
+  // pages it removed; the copy is written beside the original, which stays as is.
+  ipcMain.handle('editor:save-pdf', async (event, target, edits) => {
+    if (!owns(event)) return REFUSED;
+    try {
+      const filePath = file(target);
+      if (path.extname(filePath).toLowerCase() !== '.pdf') return { ok: false, error: 'Ce fichier n’est pas un PDF.' };
+      if (fsx.statSync(filePath).size > MAX_PDF_BYTES) return { ok: false, error: 'PDF trop volumineux (200 Mo maximum).' };
+      const output = await applyPdfEdits(fsx.readFileSync(filePath), {
+        rotations: edits?.rotations,
+        deleted: edits?.deleted,
+      });
+      const name = `${path.basename(filePath, path.extname(filePath))}-modifie.pdf`;
+      const result = await dialog.showSaveDialog(win, {
+        title: 'Enregistrer une copie du PDF',
+        defaultPath: path.join(path.dirname(filePath), name),
+        filters: [{ name: 'PDF', extensions: ['pdf'] }],
+      });
+      if (result.canceled || !result.filePath) return CANCELED;
+      const written = result.filePath.toLowerCase().endsWith('.pdf') ? result.filePath : `${result.filePath}.pdf`;
+      fsx.writeFileSync(written, output);
+      return { ok: true, path: written, bytes: output.length };
+    } catch (error) {
+      return { ok: false, error: reason(error) };
+    }
+  });
+
+  // An image edited in the window (rotation, flip) is saved as a PNG copy beside it:
+  // the original file is left untouched, and a JPEG renamed .png would be a lie.
+  ipcMain.handle('editor:save-image', async (event, dataUrl, suggestedName) => {
+    if (!owns(event)) return REFUSED;
+    const match = typeof dataUrl === 'string' && /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match) return { ok: false, error: 'Image PNG invalide.' };
+    const buffer = Buffer.from(match[1], 'base64');
+    if (!buffer.length || buffer.length > 30 * 1024 * 1024) return { ok: false, error: 'Image trop volumineuse (30 Mo maximum).' };
+    const clean = typeof suggestedName === 'string'
+      ? path.basename(suggestedName).replace(/[\\/\u0000-\u001f]/g, '').trim().slice(0, 120)
+      : '';
+    const name = (clean || 'capri-image-modifiee.png').replace(/\.(png)?$/i, '') + '.png';
+    let where = home();
+    try { where = app?.getPath?.('pictures') || home(); } catch {}
+    if (currentPath) where = path.dirname(currentPath);
+    const result = await dialog.showSaveDialog(win, {
+      title: 'Enregistrer une copie PNG',
+      defaultPath: path.join(where, name),
+      filters: [{ name: 'Image PNG', extensions: ['png'] }],
+    });
+    if (result.canceled || !result.filePath) return CANCELED;
+    try {
+      const target = result.filePath.toLowerCase().endsWith('.png') ? result.filePath : `${result.filePath}.png`;
+      fsx.writeFileSync(target, buffer);
+      return { ok: true, path: target };
+    } catch (error) {
+      return { ok: false, error: reason(error) };
+    }
+  });
 
   ipcMain.handle('editor:dirty', (event, value) => {
     if (!owns(event)) return REFUSED;

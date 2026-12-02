@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('hub', {
   connect: (payload) => ipcRenderer.invoke('hub:connect', payload),
   keyPage: (provider) => ipcRenderer.send('hub:keyPage', String(provider)),
   voiceKey: (payload) => ipcRenderer.invoke('hub:voiceKey', payload),
+  voiceEffects: (patch) => ipcRenderer.invoke('hub:voiceEffects', patch),
   apply: (choice) => ipcRenderer.invoke('hub:apply', choice),
   retry: () => ipcRenderer.invoke('hub:retry'),
   stop: () => ipcRenderer.invoke('hub:stop'),

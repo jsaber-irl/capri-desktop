@@ -40,9 +40,17 @@ function findRivalTitle(windows) {
 
 function parseLinuxWindows(output) {
   return String(output || '').split('\n').flatMap((line) => {
-    const match = line.match(/^\s*(\S+)\s+-?\d+\s+\d+\s+-?\d+\s+-?\d+\s+\d+\s+\d+\s+(\S+)\s+\S+\s+(.*)$/);
+    const match = line.match(/^\s*(\S+)\s+-?\d+\s+\d+\s+(-?\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+\S+\s+(.*)$/);
     if (!match) return [];
-    return [{ id: match[1], app: match[2], title: match[3].trim() }];
+    return [{
+      id: match[1],
+      app: match[6],
+      title: match[7].trim(),
+      x: Number(match[2]),
+      y: Number(match[3]),
+      w: Number(match[4]),
+      h: Number(match[5]),
+    }];
   });
 }
 

@@ -65,6 +65,64 @@
     ], sel.mind, (v) => { sel.mind = v; showPanels(); refreshPlan(); });
   }
 
+  // ---- voice effects: pitch, speed, robot, glitch and layers ----
+
+  const effectInputs = () => ['voicePitch', 'voiceRate', 'voiceRobot', 'voiceGlitch'];
+
+  function paintEffectValues() {
+    const readouts = { voicePitch: (v) => `×${Number(v).toFixed(2)}`, voiceRate: (v) => `×${Number(v).toFixed(2)}`, voiceRobot: (v) => `${Math.round(v * 100)} %`, voiceGlitch: (v) => `${Math.round(v * 100)} %` };
+    for (const id of effectInputs()) $(`${id}Out`).textContent = readouts[id](Number($(id).value));
+    const active = !$('voiceNoFx').checked;
+    $('voiceEffects').dataset.active = String(active);
+    for (const id of effectInputs()) $(id).disabled = !active;
+    $('voiceLayers').disabled = !active;
+  }
+
+  function syncVoiceEffects() {
+    const current = data?.current || {};
+    $('voicePitch').value = String(current.voicePitch ?? 1);
+    $('voiceRate').value = String(current.ttsRate ?? 1);
+    $('voiceRobot').value = String(current.voiceRobot ?? 0);
+    $('voiceGlitch').value = String(current.voiceGlitch ?? 0);
+    $('voiceNoFx').checked = current.voiceEffects === false;
+    $('voiceLayers').checked = current.voiceLayers === true;
+    $('voiceEffectsState').textContent = '';
+    paintEffectValues();
+  }
+
+  async function saveVoiceEffects() {
+    const patch = {
+      voicePitch: Number($('voicePitch').value),
+      ttsRate: Number($('voiceRate').value),
+      voiceRobot: Number($('voiceRobot').value),
+      voiceGlitch: Number($('voiceGlitch').value),
+      voiceEffects: !$('voiceNoFx').checked,
+      voiceLayers: $('voiceLayers').checked,
+    };
+    const result = await window.hub.voiceEffects(patch).catch(() => ({ ok: false, error: 'Enregistrement impossible.' }));
+    if (result.ok && data) data.current = { ...data.current, ...result.effects };
+    $('voiceEffectsState').textContent = result.ok ? ui.voiceEffectsSaved : (result.error || 'Enregistrement impossible.');
+    $('voiceEffectsState').dataset.kind = result.ok ? 'ok' : 'bad';
+    paintEffectValues();
+  }
+
+  function bindVoiceEffects() {
+    $('voiceEffectsTitle').textContent = ui.voiceEffectsTitle;
+    $('voiceEffectsNote').textContent = ui.voiceEffectsNote;
+    $('voicePitchLabel').textContent = ui.voicePitch;
+    $('voiceRateLabel').textContent = ui.voiceRate;
+    $('voiceRobotLabel').textContent = ui.voiceRobot;
+    $('voiceGlitchLabel').textContent = ui.voiceGlitch;
+    $('voiceNoFxLabel').textContent = ui.voiceNoFx;
+    $('voiceLayersLabel').textContent = ui.voiceLayers;
+    for (const id of effectInputs()) {
+      $(id).addEventListener('input', paintEffectValues);
+      $(id).addEventListener('change', saveVoiceEffects);
+    }
+    $('voiceNoFx').addEventListener('change', () => { paintEffectValues(); saveVoiceEffects(); });
+    $('voiceLayers').addEventListener('change', saveVoiceEffects);
+  }
+
   function buildVoice() {
     const rec = data.recommended.voice.engine;
     buildChoices($('voiceChoices'), 'voice', [
@@ -592,6 +650,7 @@
     buildMind();
     buildModels();
     buildVoice();
+    syncVoiceEffects();
     renderOllamaLine();
     renderRecs();
     renderProviders();
@@ -637,6 +696,7 @@
     $('voiceEngineLabel').textContent = ui.voiceCloudEngine;
     $('voiceKeyPage').textContent = ui.cloudGetKey;
     $('voiceSave').textContent = ui.voiceSaveKey;
+    bindVoiceEffects();
     numbered($('installTitle'), ui.installTitle);
     $('installSub').textContent = ui.installSub;
     numbered($('tuneTitle'), ui.tuneTitle);
@@ -700,14 +760,16 @@
     });
     // a button elsewhere (her menu's "More" tab) opens the page at the part about what is on this PC
     const goTo = (section) => {
-      if (section !== 'manage') return;
-      $('manage').scrollIntoView({ behavior: 'smooth', block: 'start' });
-      $('manage').dataset.flash = 'true';
-      setTimeout(() => { $('manage').dataset.flash = 'false'; }, 1800);
+      if (!['manage', 'voice'].includes(section)) return;
+      const target = $(section);
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      target.dataset.flash = 'true';
+      setTimeout(() => { target.dataset.flash = 'false'; }, 1800);
+      if (section === 'voice') $('voiceEffects').open = true;
     };
     window.hub.onFocus(goTo);
     await load(first);
-    if (location.hash === '#manage') goTo('manage');
+    if (location.hash === '#manage' || location.hash === '#voice') goTo(location.hash.slice(1));
   }
   init();
 })();

@@ -48,8 +48,11 @@ capri-desktop/
 │   │   ├── privacy-tools.js Local Markdown import/export, inventory, retention and purge
 │   │   ├── data-window.js  Data-management window, folder dialogs and guarded IPC
 │   │   ├── draw-window.js  Drawing window, validated local files and autosave
-│   │   ├── editor-window.js  Local Finder-like file browser and text editor, listing, previews and folder creation
+│   │   ├── editor-window.js  Local Finder-like file browser, text editor, image editor and PDF reader
 │   │   ├── computer-control.js  Permission-gated primary-screen capture, cursor overlay, and click adapter
+│   │   ├── action-guard.js      Desktop action journal, profiles, hourly/task limits, and global stop
+│   │   ├── action-journal-window.js  Read-only action journal window, filters, refresh and export
+│   │   ├── action-journal-export.js  Bounded JSON export of the six journal fields
 │   │   ├── games-window.js Allowlisted independent local-game windows
 │   │   ├── version-window.js Update window and confirmed install IPC
 │   │   ├── update-manager.js HTTPS release lookup, signature/hash validation and download
@@ -71,6 +74,7 @@ capri-desktop/
 │   │   ├── translation-document.js  Local HTML/Markdown/text translation and preview building
 │   │   ├── active-page.js / active-page.ps1  Read-only active browser tab detection
 │   │   ├── stt.js / tts.js  Speech recognition and synthesis
+│   │   ├── voice-settings.js  Validated pitch, speed, robot, glitch and layer settings
 │   │   ├── screen.js        Screen capture and display support
 │   │   └── bridge.js        Loopback coding-assistant hook bridge
 │   ├── renderer/
@@ -91,7 +95,8 @@ capri-desktop/
 │   │   ├── index.html       Main overlay document
 │   │   ├── chess.html / chess-ui.js / chess.css  Chess board, history navigation and orientation
 │   │   ├── game.html / game.js / game.css        Tic-tac-toe, Connect Four and 2048 game windows
-│   │   ├── editor.html / editor.js / editor.css  Finder-like file browser (sidebar, list/grid, inspector) and editor
+│   │   ├── editor.html / editor.js / editor.css  Finder-like file browser, text reader/editor, image editor and PDF page viewer
+│   │   ├── action-journal.html / .js / .css        Read-only action journal with outcome filters and search
 │   │   ├── computer-control.html / .js / .css     Compact live preview, target proposal, and control panel
 │   │   ├── computer-confirm.html / .js / .css     Lower-right allow/refuse prompt for a pending click
 │   │   ├── computer-cursor.html / .css             Transparent click-through cursor overlay
@@ -128,13 +133,13 @@ feature rather than by UI screen alone.
 up to 50 previous file versions per mod under the user's `mods/.history/<id>/` directory. Its
 history API validates a selected snapshot before restoring it and snapshots the replaced version as
 well. Main exposes update/history/restore through sender-checked IPC and refreshes the overlay
-configuration after a successful change. It also supports `kind: "music"` modes with legacy
+configuration after a successful change. `exportMod` re-reads and validates an installed mod, then writes a copy with mode 0600 to the destination the user picked, refusing an existing file; Main exposes it through the same sender-checked overlay. It also supports `kind: "music"` modes with legacy
 home-relative paths, direct HTTPS sources, and local file/folder paths recorded in the private mod
 manifest after native selection. Main turns local track IDs into a guarded
 `capri://music/<mode>__<track>` source and resolves selected paths only for enabled modes. The
 circular Mods tab can create a music mode from one selected file or a folder. The mini-player catalog merges active music modes with its
 bundled tracks and can refresh when a mode is enabled or removed. The circular menu's Mods tab contains the editor; the
-system tray's **General settings → Mods → Edit modes…** opens that same tab. Palette values have
+system tray's **Settings → Mods → Edit modes…** opens that same tab, with a rule between each installed mode. Palette values have
 colour pickers for effect colours and numeric controls for hue, mix, saturation, and brightness.
 Accessory editing includes a scaled Capri preview that can be dragged, pixel-exact X/Y inputs, and
 size sliders. The card is wider than other circular-menu cards, stays vertically centered after
@@ -228,8 +233,9 @@ The More menu and system tray open `data-window.js`; the system Settings menu ha
 entry as well. `data-preload.js` exposes only data-tool operations. `privacy-tools.js` reads existing
 configuration, conversation, bond, reminder, and structured-memory stores. It imports selected
 Markdown files into structured memory without an AI call, exports selected categories to a new
-folder without overwriting, supports individual/category deletion, applies retention to dated
-structured memories, and verifies the scope of a full `userData` purge. Native directory and
+folder without overwriting, supports individual/category deletion, applies the global or
+per-category retention to dated structured memories, previews that policy without deleting
+anything, and verifies the scope of a full `userData` purge. Native directory and
 confirmation dialogs are owned by the Main process.
 
 ### Drawing and local games
@@ -247,10 +253,21 @@ overlay's chat, where it is included as context for a natural-language answer. T
 reports provider failures without silently retrying elsewhere.
 
 `editor-window.js` owns the local file window: a Finder-like browser of the computer with a
-text editor inside it. Main lists a folder with every entry (name, kind, size, date, hidden and
+text editor, an image editor and a PDF reader inside it. `action-journal-window.js` owns the
+read-only journal window: a sandboxed page whose handlers return `actionGuard.entries()`
+(newest first, at most 500) and write an exported copy through a native save dialog; it cannot
+clear or edit the journal. `action-journal-export.js` keeps the export to the six guarded fields,
+the newest 500 entries and a dated JSON file name. Main lists a folder with every entry (name, kind, size, date, hidden and
 symlink flags), exposes the existing home/desktop/documents/downloads/pictures/music/videos
 shortcuts, previews images at any size, opens any existing file with the system application, and
-creates one folder at a time after validating its name. Every file opens and can be edited,
+creates one folder at a time after validating its name. A PDF opens in a page-by-page reader
+(pdf.js loaded from the local `node_modules`, its worker on the same `capri://` origin): page
+navigation, a page number field and zoom. Pages can be turned a quarter at a time or removed from
+the copy; `pdf-edit.js` applies those edits with `pdf-lib` and writes the result only through a
+native save dialog (`<name>-modifie.pdf`), leaving the opened file untouched. A button still opens
+the original in its own application. An image opens in an integrated viewer with zoom, quarter-turn rotation and a
+horizontal mirror; **Copie PNG…** renders the result to a PNG copy beside the original through a
+native save dialog, leaving the original untouched. Every file opens and can be edited,
 whatever its type and size: bytes that are UTF-8 text are read as text, anything else one
 character per byte (latin1), so it is written back unchanged; a character that is not one byte
 (0–255) is refused on save rather than changing the file, and a file past 4 MB is flagged as slow
@@ -260,12 +277,28 @@ to edit the bytes one character each; a text file has no hex view.
 `renderer/editor.js` draws the sidebar, breadcrumbs, search, list/grid views and inspector, and only
 shows and changes what Main returns. `editor-preload.js` exposes start, list, read, preview, mkdir
 and openExternal beside open, save, save-as and a dirty flag; every handler verifies the calling
-window and main frame. Closing with unsaved changes asks first. The window opens from the system
-tray's **Outils** submenu and from the circular menu's **Outils** section, and it never contacts an
-AI provider or the network.
+window and main frame. Closing with unsaved changes asks first. The window keeps the title
+**Capri // Fichiers** whatever file is open; the open path is shown in the page's breadcrumbs.
+The window opens from the system tray's **Outils** submenu and from the circular menu's **Outils**
+section, and it never contacts an AI provider or the network.
 
 `computer-control.js` owns the optional control window, primary-display capture, permission gate,
-coordinate validation, and platform pointer adapters. Explicit click requests in `chat.js` route
+coordinate validation, and platform pointer adapters. `action-guard.js` is the one gate in front of
+that path: it holds the saved profile (`locked`, `cautious`, `normal`, `autonomous`, `unlimited`),
+the hourly limit on executed actions, the excluded screen rectangles, the user's global stop and a
+short in-memory undo stack. `zone-picker.js` covers the primary display with a transparent overlay
+so a drag becomes one of those rectangles. The
+control service asks it before capturing the screen, again before showing a proposal and once more
+immediately before the platform adapter runs; a refusal clears the pending plan and records a
+reason. `hands:type` and `hands:prepare` ask it too, so typing stops with the same switch. `Ctrl+Alt+X`
+and the tray stop a pending plan, the moving cursor, further clicks and typing until the user
+resumes; the same stop puts back a window `mover.js` is holding and refuses a new grab until
+resume. PC-care jobs are not interrupted mid-run. Each outcome is appended to `action-journal.json` in Capri's user-data folder with a short
+target label only, bounded to 500 entries and stripped of control characters. `rememberUndo()`/`undoLast()`
+keep at most twenty inverses for five minutes in memory; volume changes and `system.arrange()`
+window placements register one (the undo closure is kept out of the IPC reply); the tray's
+**Undo the last action** runs the newest one and journals it.
+The same paragraph's click path remains confirmation-first: a proposal alone never clicks. Explicit click requests in `chat.js` route
 through a validated overlay IPC handler to this window; voice-call transcripts share the chat path.
 The dedicated preload exposes status, snapshot, click proposals, cancellation, resizing, and
 confirmed click requests. A separate transparent BrowserWindow animates the bundled Capri cursor
@@ -278,7 +311,7 @@ current adapter targets the primary display and a single confirmed click per req
 control and its compact preview default to off. A persistent `computerControlPreview` preference
 independently shows or hides the compact preview panel; enabling desktop control opens that panel
 when the preference is on.
-System-tray configuration controls are grouped beneath General settings without changing their
+System-tray configuration controls are grouped beneath Settings without changing their
 underlying config keys.
 
 `games-window.js` opens independent, work-area-bounded windows for allowlisted game IDs.

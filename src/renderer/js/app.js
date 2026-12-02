@@ -1170,6 +1170,21 @@ async function boot() {
       case 'handstand':
         if (cmd.win) capri.handstandOn(cmd.win);
         break;
+      case 'sit': {
+        // The menu names a window; the renderer sits on it only if the
+        // geometry still leaves her the room above it (the watcher may be a
+        // moment behind a window that just moved or closed).
+        const win = capri.windows.wins.find((w) => w.id === cmd.id);
+        if (win && capri.canSit(win)) {
+          // A window may have room above it and still be hidden at the spot she would use:
+          // try the usual place, then the parts of its top edge that are still visible.
+          const dx = [0.4, 0.2, 0.6, 0.8]
+            .map((f) => Math.max(60, Math.min(win.w - 190, Math.round(win.w * f))))
+            .find((x) => !capri.covered(win, win.x + x));
+          if (dx != null) capri.sitOn({ win, dx });
+        }
+        break;
+      }
       case 'stopHandstand':
         capri.stopHandstand();
         break;
@@ -1484,7 +1499,7 @@ async function boot() {
   host.onCommand(runCommand);
 
   // what's in here, for --dev scripts (debug route `eval`)
-  window.dev = { capri, brain, panel, chat, guide, fx, voice, heart, life, bond, jealousy, reminders, eyes, hands, ears, pc, setup, breaks, screens: () => host.screens?.() };
+  window.dev = { capri, brain, panel, chat, guide, fx, voice, heart, life, bond, jealousy, reminders, eyes, hands, ears, pc, setup, breaks, runCommand, screens: () => host.screens?.() };
 
   // the overlay opened in a plain browser (tests, screenshots): its pieces, to drive it from there
   if (location.protocol === 'http:') window.__capri = { capri, fx, panel, brain, heart, life, chat, speech, voice, eyes, hands, rhythm, ears, bond, ring };

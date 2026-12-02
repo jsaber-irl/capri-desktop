@@ -78,7 +78,7 @@ test('what the page is told: this PC, the models (what is there, what is heavy),
   assert.deepEqual([groq.connected, groq.keySaved, groq.keyPage], [true, true, true], 'the one that answers her now, with its key');
   assert.equal(s.cloud.find((c) => c.id === 'gemini').connected, false);
   assert.equal(s.cloud.find((c) => c.id === 'pollinations').connected, false, 'a service with no key is connected only when it is the one she uses');
-  assert.deepEqual(s.current, { provider: 'groq', chatModel: 'gemma3:4b', ttsEngine: 'system', customUrl: '' });
+  assert.deepEqual(s.current, { provider: 'groq', chatModel: 'gemma3:4b', ttsEngine: 'system', customUrl: '', voiceEffects: true, voicePitch: 1, ttsRate: 1, voiceRobot: 0, voiceGlitch: 0, voiceLayers: false });
   assert.match(s.ui.title, /Главное меню/);
   assert.match(s.ui['profile-standard'], /Средний/, 'the page gets the preparation\'s lines too');
   assert.deepEqual(s.have.models, ['gemma3:4b', 'qwen2.5:7b']);

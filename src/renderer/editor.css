@@ -122,7 +122,14 @@ button.accent:hover{border-color:var(--pink);box-shadow:0 0 18px #ff2e7840}
 .actions{display:flex;flex-wrap:wrap;gap:7px}
 .actions button{font:11px var(--mono)}
 .editor{display:flex;flex-direction:column;flex:1;min-height:0;gap:9px}
-.editor-head{display:flex;align-items:center;gap:8px;padding-bottom:8px;border-bottom:1px solid #ffffff12}
+.editor-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding-bottom:8px;border-bottom:1px solid #ffffff12}
+.reader-tools{display:flex;align-items:center;gap:3px;flex:none}
+.reader-tools button{padding:6px 7px!important;min-width:30px}
+.reading-toggle[aria-pressed="true"]{border-color:var(--cyan);color:var(--cyan);background:#53e9ff14;box-shadow:0 0 0 1px #53e9ff33}
+body.reading .sidebar,body.reading .listing,body.reading .toolbar{display:none}
+body.reading .shell{grid-template-columns:minmax(0,1fr)}
+body.reading .workspace{grid-template-columns:minmax(0,1fr)}
+body.reading .inspector{border-left:0}
 .editor-head .file{min-width:0;flex:1}
 .editor-head .file strong{display:block;font:12px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .editor-head .file span{font:10px var(--mono);color:#6d7a90;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -148,6 +155,21 @@ button.accent:hover{border-color:var(--pink);box-shadow:0 0 18px #ff2e7840}
 .dirty-dot{color:var(--pink);text-shadow:0 0 8px var(--pink)}
 .preview{display:grid;place-items:center;flex:1;min-height:180px;border:1px solid #ffffff14;background:repeating-conic-gradient(#0d121c 0 25%,#0a0e16 0 50%) 0 0/18px 18px;overflow:hidden}
 .preview img{max-width:100%;max-height:100%;object-fit:contain}
+.viewer{padding-bottom:10px}
+.pdf-bar,.image-bar{display:flex;align-items:center;gap:6px;padding:7px 8px;border:1px solid #ffffff14;background:#0b1018;flex-wrap:wrap}
+.pdf-bar button,.image-bar button{font:10px var(--mono);padding:5px 8px}
+.pdf-page-input{width:58px;border:1px solid #ffffff24;background:#070a11;color:var(--ink);padding:4px 6px;font:11px var(--mono);text-align:center;outline:none}
+.pdf-page-input:focus{border-color:var(--cyan)}
+.pdf-count,.pdf-zoom{font:10px var(--mono);color:#8b95a5;white-space:nowrap}
+.pdf-edit-bar{padding:5px 8px;background:#0d1420}
+.pdf-edit-label{font:9px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:#5f6b80;margin-right:2px}
+.pdf-edited{margin-left:auto;font:10px var(--mono);color:var(--pink)}
+.spacer{flex:1}
+.pdf-stage{flex:1;min-height:260px;overflow:auto;padding:14px;border:1px solid #ffffff14;background:#0a0e15;display:flex;justify-content:center;align-items:flex-start}
+.pdf-page{background:#fff;box-shadow:0 12px 30px #0008;flex:none}
+.viewer-note{margin:0;font:10px/1.5 var(--mono);color:#6d7a90}
+.image-stage{flex:1;min-height:240px;overflow:auto;padding:12px;border:1px solid #ffffff14;background:repeating-conic-gradient(#0d121c 0 25%,#0a0e16 0 50%) 0 0/18px 18px;display:flex;justify-content:center;align-items:flex-start}
+.image-canvas{display:block;height:auto;max-width:none;box-shadow:0 12px 30px #0008}
 .hint{padding:10px 12px;border:1px solid #2a8ea640;background:#2a8ea60f;font:11px/1.6 var(--mono);color:#a9d8e6}
 .hint strong{color:#d8f4fc}
 .binary{display:grid;place-items:center;gap:10px;padding:26px 12px;border:1px dashed #53e9ff3d;color:#9fb0c9;text-align:center;font:11px/1.6 var(--mono)}

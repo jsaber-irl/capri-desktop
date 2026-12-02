@@ -74,6 +74,71 @@ Project signature verification does not sign the macOS app bundle or the Windows
 
 See [docs/UPDATES.md](docs/UPDATES.md) for the secret setup and release procedure.
 
+## Desktop action guard
+
+The single confirmed click path is now also bounded by `src/main/action-guard.js`. The guard owns
+three decisions that the renderer cannot override: the profile (`locked`, `cautious`, `normal`,
+`autonomous`, `unlimited`), the hourly limit on executed clicks (0, 20, 60, 200 or none) and the
+user's global stop. One narrower limit sits beside them: `actionExclusions` names screen rectangles
+(in display coordinates) where a click is refused with `excluded` before a plan is shown. The tray's
+**Définir une zone d’exclusion…** overlay draws one (drag, Escape cancels, 16 px minimum), saves it
+through `actionExclusions`, and the guard applies it without a restart. `computer-control.js` calls
+`authorize()` before taking a screenshot, after locating the point and before showing a proposal,
+again on confirmation with that point and the plan id, and once more before the platform adapter
+runs; a refusal clears the pending plan, hides the cursor and records
+why. The animation loop also aborts as soon as the guard reports a stop, so a stop during cursor
+movement prevents the real click rather than delaying it.
+
+`Ctrl+Alt+X` and the tray call `stopDesktopActions()`, which asks `mover` to put back a window it is
+holding, then calls `computer-control:stop` to cancel the pending plan, hide the cursor, mark the
+guard stopped and send the cancellation to the control panel. While stopped, `window:grab` returns
+`stopped` and `window:move` releases instead of moving. The guard stays stopped until the user
+resumes it from the tray; the state is deliberately transient and is not written to `config.json`,
+so a restart returns to the saved profile and to a non-stopped state.
+
+The journal (`action-journal.json`, mode 0600, at most 500 entries, atomic rename on write) records
+`at`, `kind`, `origin`, `target`, `outcome` and `reason`. Values are truncated to 120 characters
+and stripped of control characters; kinds are checked against a fixed list and an unknown kind is
+stored as `unknown`. Callers pass a short label such as a proposed button name, not page text,
+arguments, file contents or clipboard data. A corrupt or unreadable journal is treated as empty and
+never blocks a user-confirmed action, and a write failure is swallowed because the journal is
+diagnostic rather than an authorization source.
+
+The journal window can export those entries through a native save dialog. `journalExport()` copies
+only the six fields above, keeps the newest 500 and adds a format, version and export date; the
+file is written with mode 0600 (and chmodded in case it already existed). Only the journal window's
+main frame may ask for the export, and a cancelled or untrusted request writes nothing.
+
+Typing goes through the same gate, once typing is enabled: `hands:type` and `hands:prepare` return
+`off` before calling `authorize()` when the feature is disabled, then refuse with the rule that
+applies. `refusalMessage()` maps `stopped`, `locked` and `rate-limited` to three distinct
+sentences, so a locked profile is not reported as a global stop. The refusal is recorded with the
+target window name only; the text, the chat and the message never reach the journal, and
+`hands:send` keeps its separate confirmation.
+
+Reversible actions can be undone. `rememberUndo({ label, undo })` keeps at most twenty inverses in
+memory for five minutes; nothing is written to disk and the inverse function is never exposed over
+IPC. `undoLast()` pops the newest entry, runs it, records an `undo` entry and reports
+`nothing-to-undo` or `undo-failed` otherwise. Undo deliberately skips `authorize()`, so a user can
+restore an earlier state while actions are stopped or locked, and `usedLastHour()` excludes `undo`
+entries so restoring does not consume the allowance. Volume was the first integrated action: `pc:do`
+reads the previous level, applies the change and registers the inverse only when the change
+succeeded. Window placement is the second: `arrange()` reads the rectangle through the same
+PowerShell call that moves the window, closes over it in an `undo` closure, and leaves that
+function out of the IPC reply. The closure checks that the window is still where Capri left it
+(`moved` otherwise) before setting it back, so undoing never drags a window the user moved in the
+meantime. Both are Windows paths; the macOS builds return before either runs.
+
+Limits and gaps: the guard counts only outcomes recorded as `executed`, so a refused or failed
+action does not consume the hourly allowance. It applies to confirmed desktop-control clicks and
+to typing; the global stop also releases window possession and refuses a new grab, but possession
+is not otherwise journaled and PC-care commands keep their existing per-operation confirmations.
+Volume and window placement are undoable, but other system actions are not yet. It is a local rate and stop mechanism, not a sandbox: a compromised
+Main process could call the adapter directly, and it does not replace macOS Accessibility/Screen
+Recording checks or the operating system's own permissions. The tests use a fake clock, a fake
+window and a fake pointer adapter; the global shortcut and journal export were exercised in
+Electron, but no physical click was performed.
+
 ## Other changes reviewed in the current source
 
 Local game enhancements keep game state within Capri's game service or dedicated renderer. Chess
@@ -132,7 +197,7 @@ advertising image input. Pollinations vision requests use the optional encrypted
 endpoint; its legacy text endpoint is retained for keyless text chat. On success, Main forwards only the
 bounded text description to the trusted overlay chat; it does not send the image through that chat
 IPC. The system-tray settings were
-grouped under General settings while preserving their config keys and handlers. These checks are
+grouped under Settings while preserving their config keys and handlers. These checks are
 not a full desktop security assessment.
 
 New-install defaults for Capri Cursor and Discord Rich Presence are disabled. Config loading merges

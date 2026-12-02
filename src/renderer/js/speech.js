@@ -28,6 +28,22 @@ const PIPER_PACE = {
 // How fast to play the audio of this engine in this mood, on top of the speed she is set to
 export const paceFor = (engine, mood) => (engine === 'piper' ? PIPER_PACE[mood] || 1 : 1);
 
+// Timbre settings, clamped once so a hand-edited config can never produce a
+// silent or absurd voice. `voiceEffects: false` bypasses every added effect;
+// the reading speed stays the user's own `ttsRate`.
+const clamp = (value, min, max, fallback) => (Number.isFinite(Number(value)) ? Math.min(max, Math.max(min, Number(value))) : fallback);
+export function voiceSettings(cfg = {}) {
+  const active = cfg.voiceEffects !== false;
+  return {
+    active,
+    pitch: active ? clamp(cfg.voicePitch, 0.6, 1.6, 1) : 1,
+    rate: clamp(cfg.ttsRate, 0.5, 2, 1),
+    robot: active ? clamp(cfg.voiceRobot, 0, 1, 0) : 0,
+    glitch: active ? clamp(cfg.voiceGlitch, 0, 1, 0) : 0,
+    layers: active && cfg.voiceLayers === true,
+  };
+}
+
 // What gets read out: no tags, no emoji, no links, no markdown, not too long.
 export function speakable(text, max = 600) {
   let out = String(text || '')
@@ -54,6 +70,8 @@ export class Speech {
     this.callMode = false; // an accepted voice call reads each chat answer, regardless of the usual voice mode
     this.engine = 'system';
     this.fx = true;     // her many-minds effect on a speech service's audio
+    this.effects = voiceSettings({}); // pitch, speed, robot, glitch, layers
+    this.layers = [];   // the two quiet copies, if enabled
     this.lang = 'en';
     this.current = null;
     this.source = null;
@@ -75,7 +93,8 @@ export class Speech {
     this.fx = cfg.ttsFx !== false;
     this.muted = Boolean(cfg.muted);
     this.lang = cfg.lang || 'en';
-    this.rate = Number(cfg.ttsRate) || 1;
+    this.effects = voiceSettings(cfg);
+    this.rate = this.effects.rate;
     if (this.mode === 'off' || this.muted) this.stop();
   }
 
@@ -124,6 +143,10 @@ export class Speech {
     } catch {
       // already over
     }
+    for (const layer of this.layers) {
+      try { layer.stop(); } catch {}
+    }
+    this.layers = [];
     this.source = null;
     if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
     if (was) this.onDone?.();
@@ -152,9 +175,9 @@ export class Speech {
       u.lang = LOCALES[this.lang] || 'en-US';
       const v = this.pickVoice();
       if (v) u.voice = v;
-      const [pitch, rate] = PROSODY[mood] || PROSODY.calm;
-      u.pitch = Math.min(2, pitch);
-      u.rate = Math.min(2, rate * this.rate);
+      const [moodPitch, moodRate] = PROSODY[mood] || PROSODY.calm;
+      u.pitch = Math.min(2, moodPitch * this.effects.pitch);
+      u.rate = Math.min(2, moodRate * this.effects.rate);
       u.volume = Math.min(1, (this.voice.volume ?? 0.7) * 1.3);
       u.onboundary = () => this.current === token && this.onTalk?.();
       u.onend = () => resolve();
@@ -192,11 +215,15 @@ export class Speech {
 
   // Through her effect: a gentle high-pass and presence, a chorus of two copies of her a few
   // milliseconds behind, wavering (the other minds), and a little drive when she's angry.
-  play(ctx, buffer, mood, token, { rate = this.rate } = {}) {
+  play(ctx, buffer, mood, token, { rate = this.effects.rate } = {}) {
     return new Promise((resolve) => {
       const src = ctx.createBufferSource();
+      const effects = this.effects;
       src.buffer = buffer;
-      src.playbackRate.value = rate;
+      // detune raises the pitch, the playback rate compensates its tempo so the
+      // speed slider stays independent from the pitch one
+      src.playbackRate.value = rate / effects.pitch;
+      src.detune.value = 1200 * Math.log2(effects.pitch);
       this.source = src;
       const out = ctx.createGain();
       out.gain.value = 1.4;
@@ -204,8 +231,11 @@ export class Speech {
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
       out.connect(analyser);
+      let chain = src;
+      if (effects.robot > 0) chain = this.robotStage(ctx, chain, effects.robot, src);
+      if (effects.glitch > 0) chain = this.glitchStage(ctx, chain, effects.glitch, src);
       if (!this.fx) {
-        src.connect(out);
+        chain.connect(out);
       } else {
         const hp = ctx.createBiquadFilter();
         hp.type = 'highpass';
@@ -214,7 +244,7 @@ export class Speech {
         presence.type = 'peaking';
         presence.frequency.value = 3200;
         presence.gain.value = 3;
-        let chain = src.connect(hp).connect(presence);
+        chain = chain.connect(hp).connect(presence);
         if (mood === 'angry') {
           const drive = ctx.createWaveShaper();
           const curve = new Float32Array(512);
@@ -259,7 +289,75 @@ export class Speech {
         if (this.source === src) this.source = null;
         resolve();
       });
-      src.start();
+      const startAt = ctx.currentTime + 0.02;
+      if (effects.layers) this.addLayers(ctx, buffer, src.playbackRate.value, startAt, out);
+      src.start(startAt);
     });
+  }
+
+  // Ring modulation: a dry voice mixed with a voice multiplied by a 42 Hz
+  // carrier. `amount` is the wet share.
+  robotStage(ctx, input, amount, src) {
+    const output = ctx.createGain();
+    const dry = ctx.createGain();
+    dry.gain.value = 1 - amount * 0.7;
+    const wet = ctx.createGain();
+    wet.gain.value = amount * 0.7;
+    const ring = ctx.createGain();
+    ring.gain.value = 0.35;
+    const carrier = ctx.createOscillator();
+    carrier.type = 'sine';
+    carrier.frequency.value = 42;
+    const depth = ctx.createGain();
+    depth.gain.value = 0.65;
+    carrier.connect(depth).connect(ring.gain);
+    input.connect(dry).connect(output);
+    input.connect(ring).connect(wet).connect(output);
+    carrier.start();
+    src.addEventListener('ended', () => { try { carrier.stop(); } catch {} });
+    return output;
+  }
+
+  // Bit-crush through a quantising curve, with a square tremolo: a broken,
+  // digital edge that follows the glitch slider.
+  glitchStage(ctx, input, amount, src) {
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    const levels = Math.max(3, Math.round(24 - amount * 20));
+    for (let i = 0; i < curve.length; i++) {
+      const x = (i / (curve.length - 1)) * 2 - 1;
+      curve[i] = Math.round(x * levels) / levels;
+    }
+    shaper.curve = curve;
+    const tremolo = ctx.createGain();
+    tremolo.gain.value = 1 - amount * 0.25;
+    const lfo = ctx.createOscillator();
+    lfo.type = 'square';
+    lfo.frequency.value = 10 + amount * 18;
+    const depth = ctx.createGain();
+    depth.gain.value = amount * 0.35;
+    lfo.connect(depth).connect(tremolo.gain);
+    input.connect(shaper).connect(tremolo);
+    lfo.start();
+    src.addEventListener('ended', () => { try { lfo.stop(); } catch {} });
+    return tremolo;
+  }
+
+  // Two quiet copies after the effects chain, one higher and one lower.
+  addLayers(ctx, buffer, rate, startAt, out) {
+    for (const [detune, delay, level] of [[600, 0.012, 0.16], [-600, 0.02, 0.13]]) {
+      const layer = ctx.createBufferSource();
+      layer.buffer = buffer;
+      layer.playbackRate.value = rate;
+      layer.detune.value = detune;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 7000;
+      const gain = ctx.createGain();
+      gain.gain.value = level;
+      layer.connect(filter).connect(gain).connect(out);
+      layer.start(startAt + delay);
+      this.layers.push(layer);
+    }
   }
 }

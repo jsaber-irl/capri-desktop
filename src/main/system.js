@@ -295,38 +295,62 @@ async function tidy(back = false) {
   ).then(() => true, () => false);
 }
 
-// Arrange an application on the left or right half of the selected screen.
-async function arrange(name, side, display) {
-  if (!WIN || !['left', 'right'].includes(side)) return null;
+// Moves an application's main window and reports where it was, so the placement
+// can be undone. Everything happens in the helper: reading the old rectangle and
+// setting the new one must not race with another move.
+const PLACE = 'Add-Type -TypeDefinition \''
+  + 'using System; using System.Runtime.InteropServices; '
+  + 'public static class CapriPlace { '
+  + '[StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } '
+  + '[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v); '
+  + '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd); '
+  + '[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags); '
+  + '[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); '
+  + 'public static string Move(IntPtr hwnd, int x, int y, int w, int h, int ex, int ey, int ew, int eh) { '
+  + 'RECT r; if (!GetWindowRect(hwnd, out r)) return "none"; '
+  + 'int cw = r.Right - r.Left, ch = r.Bottom - r.Top; '
+  + 'if (ex >= 0 && (Math.Abs(r.Left - ex) > 3 || Math.Abs(r.Top - ey) > 3 || Math.Abs(cw - ew) > 3 || Math.Abs(ch - eh) > 3)) return "moved"; '
+  + 'if (!SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h, 0x0040)) return "denied"; '
+  + 'return "ok " + r.Left + " " + r.Top + " " + cw + " " + ch; } }\'; ';
 
-  const app = await apps.find(name).catch(() => null);
+// `expect` (where Capri left the window): the move is refused if it is no longer
+// there, so an undo never drags back a window the user moved in the meantime.
+function placeScript(ids, rect, expect = null) {
+  const box = (r) => [r.x, r.y, r.w, r.h].map((n) => Math.round(Number(n))).join(', ');
+  return PLACE + '[void][CapriPlace]::SetProcessDpiAwarenessContext([IntPtr](-4)); '
+    + `$h = (Get-Process -Id ${ids.join(',')} -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle; `
+    + 'if (-not $h) { "none"; exit }; '
+    + `[void][CapriPlace]::ShowWindow($h, 9); [CapriPlace]::Move($h, ${box(rect)}, ${expect ? box(expect) : '-1, -1, -1, -1'})`;
+}
+
+// Arrange an application on the left or right half of the selected screen. `undo`
+// closes over the rectangle the window had before, read by the same call that moved it.
+async function arrange(name, side, display, {
+  win = WIN, find = apps.find, powershell = apps.powershell, screen: sc = screen,
+} = {}) {
+  if (!win || !['left', 'right'].includes(side)) return null;
+
+  const app = await find(name).catch(() => null);
 
   if (!app?.ids?.length) {
     return { found: false };
   }
 
-  const work = screen.dipToScreenRect(null, display.workArea);
+  const work = sc.dipToScreenRect(null, display.workArea);
   const edge = Math.round(7 * display.scaleFactor);
   const half = Math.floor(work.width / 2);
-
   const x = (side === 'left' ? work.x : work.x + half) - edge;
+  const placed = { x, y: work.y, w: half + edge * 2, h: work.height + edge };
+  const out = (await powershell(placeScript(app.ids, placed)).catch(() => '')).trim().split(/\s+/);
 
-  const out = await apps.powershell(
-    'Add-Type -Namespace Capri -Name Place -MemberDefinition \''
-    + '[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v); '
-    + '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd); '
-    + '[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);\'; '
-    + '[void][Capri.Place]::SetProcessDpiAwarenessContext([IntPtr](-4)); '
-    + `$h = (Get-Process -Id ${app.ids.join(',')} -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1).MainWindowHandle; `
-    + 'if (-not $h) { "none"; exit }; '
-    + '[void][Capri.Place]::ShowWindow($h, 9); '
-    + `[void][Capri.Place]::SetWindowPos($h, [IntPtr]::Zero, ${x}, ${work.y}, ${half + edge * 2}, ${work.height + edge}, 0x0040); "ok"`
-  ).catch(() => '');
+  if (out[0] !== 'ok') return { found: false, name: app.name };
 
-  return {
-    found: out.trim() === 'ok',
-    name: app.name,
-  };
+  const previous = { x: Number(out[1]), y: Number(out[2]), w: Number(out[3]), h: Number(out[4]) };
+  const undo = [previous.x, previous.y, previous.w, previous.h].every(Number.isFinite)
+    ? () => powershell(placeScript(app.ids, previous, placed)).then((r) => r.trim().startsWith('ok'), () => false)
+    : null;
+
+  return { found: true, name: app.name, ...(undo ? { undo } : {}) };
 }
 
 // Windows dark/light theme.
@@ -619,4 +643,4 @@ function act(req = {}, { display, progress = () => {} } = {}) {
   }
 }
 
-module.exports = { act, SETTINGS };
+module.exports = { act, arrange, SETTINGS };
