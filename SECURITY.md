@@ -95,8 +95,9 @@ the feature off unless needed.
 Chess history is held in the in-memory game service and sent to the trusted chess renderer; browsing
 old positions is read-only and does not issue a move command. The existing chess opponent may send
 the current FEN position to Lichess Cloud Eval over HTTPS for a move suggestion, then uses local
-search when the service is unavailable. Tic-tac-toe, Connect Four and 2048 logic runs locally in
-their own renderer, without monitoring other applications or contacting a game service. Connect Four
+search when the service is unavailable. Tic-tac-toe, Connect Four, rock paper scissors and 2048
+logic runs locally in their own renderer, without monitoring other applications or contacting a game
+service. Connect Four
 also accepts a column asked in chat or during a call: the request must come from the trusted
 overlay, is bounded to 1–7, and reaches only the open Connect Four window through sender-checked
 preload IPC. That window stays the owner of the grid and reports whether it applied the move; a
@@ -110,6 +111,13 @@ sender-checked preload IPC if its asset script did not initialize. For chat-laun
 Main dispatches only the allowlisted ID and an internal request token to the player using Electron's
 documented user-gesture execution flag so Chromium can permit audible playback. No renderer-supplied
 path or URL is accepted for these tracks.
+
+The mini-player's own document remembers the last reader and playback position in its local
+storage, so a reopened card can offer to resume. The record is a small validated object (version,
+service id, catalog track id, finite non-negative position, timestamp) written at most every five
+seconds while playing; a malformed, foreign or stale record is ignored rather than trusted. It
+autoplays nothing, never opens the window, and falls back to the local catalog only. Clearing
+Capri's site data or its user-data folder removes it.
 
 Web players are read from the user's own browser, not through a Capri-hosted page. On macOS,
 `browser-media.js` asks Safari, Chrome, Edge, Brave and Vivaldi (AppleScript, macOS Automation
@@ -196,10 +204,15 @@ upgrade does not silently change an existing user's choice.
   nothing. The system voice receives pitch and speed only.
 - Desktop actions are gated by one local guard before any click or typed text is sent. The saved
   `actionProfile` (`locked`, `cautious`, `normal`, `autonomous`, `unlimited`) sets an hourly limit on
-  executed actions (`unlimited` removes it); `actionExclusions` lists screen rectangles where a click
-  is refused, drawn from the tray's **Définir une zone d’exclusion…** overlay. `Ctrl+Alt+X` or the
+  executed actions (`unlimited` removes it); `actionMaxMinutes` caps how long one allowed stretch
+  lasts (default 60 minutes, `0` removes it), after which a refusal names the expired session until
+  the user resumes; `actionExclusions` lists screen rectangles where a click is refused, drawn from
+  the tray's **Définir une zone d’exclusion…** overlay. `Ctrl+Alt+X` or the
   tray's action menu stops a pending plan, the virtual cursor, further clicks and typing until the
-  user resumes. **Voir le journal des actions…** opens a separate sandboxed window that can
+  user resumes. Every refusal takes its wording from one table (`src/main/refusals.js`, French,
+  English and Russian), so the click gate, the typing path, the window mover and the PC adapters
+  never word the same rule differently; a window she cannot take reports why, and a PC action with
+  no adapter on this system is refused by name instead of failing silently. **Voir le journal des actions…** opens a separate sandboxed window that can
   read the newest 500 entries and export them through a native save dialog to a JSON file
   (mode 0600) containing only `at`, `kind`, `origin`, `target`, `outcome` and `reason`;
   clearing stays in the tray menu. Each attempted action is appended to
@@ -222,8 +235,10 @@ upgrade does not silently change an existing user's choice.
 
 Capabilities vary by operating system. The extended PC-care controls, including startup/update
 management, cleanup, USB, radio, brightness, Game Bar, and workspace restoration, are principally
-Windows features. Unsupported operations should report that they are unavailable rather than
-pretend to have succeeded.
+Windows features. An operation with no adapter on the current platform is refused by name
+(`unsupported-platform`, with a message in the user's language) rather than reported as a success
+or as a silent failure; the same refusal vocabulary is shared with the action guard, the click gate
+and the window mover (`src/main/refusals.js`).
 
 ## Credentials and local data
 
@@ -243,7 +258,11 @@ their components have been installed.
 The **Data and privacy** window can inventory local categories, import/export Markdown, delete
 individual entries or categories, configure retention for dated structured-memory entries (globally
 or per category, with an **Aperçu** that only counts the entries a policy would remove before
-anything is deleted), and request a full purge. A purge removes and verifies files under Capri's Electron `userData` directory;
+anything is deleted), keep a bounded receipt of each deletion, and request a full purge. A receipt
+records only the date, the operation, the category, per-category counts and relative file names
+under Capri's user-data folder — never a stored value, an absolute personal path or a secret. At
+most twenty are kept in `purge-receipts.json` (mode 0600); exporting one writes a dated JSON copy
+with mode 0600 through a native save dialog and refuses to overwrite an existing file. A purge removes and verifies files under Capri's Electron `userData` directory;
 it does not inspect operating-system backups, external/synced copies, or locations outside that
 directory. Capri reports failures rather than claiming a verified purge when files remain or cannot
 be accessed. A successful purge restarts the application because its configuration and local state

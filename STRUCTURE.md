@@ -45,12 +45,14 @@ capri-desktop/
 │   │   ├── browser-media.js  Safari/Chrome/Edge/Brave/Vivaldi tab reader for music sites (macOS)
 │   │   ├── config.js        Persistent user configuration
 │   │   ├── structured-memory.js  Structured local memory store
-│   │   ├── privacy-tools.js Local Markdown import/export, inventory, retention and purge
+│   │   ├── privacy-tools.js Local Markdown import/export, inventory, retention, deletion receipts and purge
 │   │   ├── data-window.js  Data-management window, folder dialogs and guarded IPC
 │   │   ├── draw-window.js  Drawing window, validated local files and autosave
 │   │   ├── editor-window.js  Local Finder-like file browser, text editor, image editor and PDF reader
 │   │   ├── computer-control.js  Permission-gated primary-screen capture, cursor overlay, and click adapter
-│   │   ├── action-guard.js      Desktop action journal, profiles, hourly/task limits, and global stop
+│   │   ├── action-guard.js      Desktop action journal, profiles, hourly/task limits, session maximum, and global stop
+│   │   ├── action-menu.js       "Capri's actions" tray submenu, built once for the tray and the tests
+│   │   ├── refusals.js          One refusal vocabulary (fr/en/ru) shared by the guard, desktop control, the mover and the PC adapters
 │   │   ├── action-journal-window.js  Read-only action journal window, filters, refresh and export
 │   │   ├── action-journal-export.js  Bounded JSON export of the six journal fields
 │   │   ├── games-window.js Allowlisted independent local-game windows
@@ -91,10 +93,10 @@ capri-desktop/
 │   │   │   ├── ring*.js     Circular menu and its UI
 │   │   │   └── panel.js     Chat, status, and notification panel
 │   │   ├── styles/          Overlay, menu, and dedicated-window styles
-│   │   ├── games/           Standalone tic-tac-toe, Connect Four and 2048 game logic
+│   │   ├── games/           Standalone tic-tac-toe, Connect Four, rock-paper-scissors and 2048 game logic
 │   │   ├── index.html       Main overlay document
 │   │   ├── chess.html / chess-ui.js / chess.css  Chess board, history navigation and orientation
-│   │   ├── game.html / game.js / game.css        Tic-tac-toe, Connect Four and 2048 game windows
+│   │   ├── game.html / game.js / game.css        Tic-tac-toe, Connect Four, rock-paper-scissors and 2048 game windows
 │   │   ├── editor.html / editor.js / editor.css  Finder-like file browser, text reader/editor, image editor and PDF page viewer
 │   │   ├── action-journal.html / .js / .css        Read-only action journal with outcome filters and search
 │   │   ├── computer-control.html / .js / .css     Compact live preview, target proposal, and control panel
@@ -179,7 +181,11 @@ If the browser script has no catalog at startup, the mini-player requests the fi
 its sender-validated preload IPC, then signals readiness before Main dispatches queued playback.
 The selector is populated from that catalog, and playback acknowledgements are returned only after
 the audio element's `play()` promise resolves; asynchronous audio errors update the visible player
-state without changing the catalog or accepting arbitrary file paths.
+state without changing the catalog or accepting arbitrary file paths. The player's own document
+remembers the last reader and position in `localStorage` under `capri.music.last` (`version: 1`, a
+sanitised service name, a catalog id only for the local catalog, a bounded position, a timestamp)
+and offers **Reprendre à m:ss** on reopen; anything malformed is ignored, and it never autoplays,
+never opens the window and keeps no title, address or path.
 
 The card is a fixed 600×400 window with no resize channel in either direction: it is opened at that
 size, Main exposes no size request, and only dragging its background moves it. The heart and repeat
@@ -235,7 +241,10 @@ configuration, conversation, bond, reminder, and structured-memory stores. It im
 Markdown files into structured memory without an AI call, exports selected categories to a new
 folder without overwriting, supports individual/category deletion, applies the global or
 per-category retention to dated structured memories, previews that policy without deleting
-anything, and verifies the scope of a full `userData` purge. Native directory and
+anything, keeps a bounded receipt of each deletion in `purge-receipts.json` (at most 20 records:
+operation, date, scope, per-category counts, relative file names and no stored value) that the
+window can export as JSON through a sender-checked save dialog, and verifies the scope of a full
+`userData` purge. Native directory and
 confirmation dialogs are owned by the Main process.
 
 ### Drawing and local games
@@ -282,6 +291,11 @@ window and main frame. Closing with unsaved changes asks first. The window keeps
 The window opens from the system tray's **Outils** submenu and from the circular menu's **Outils**
 section, and it never contacts an AI provider or the network.
 
+`refusals.js` holds the one sentence each refusal rule shows, in French, English and Russian: the
+action guard, `computer-control.js`, `mover.js` and `system.js` take their wording from it instead
+of writing their own, so a rule reads the same wherever it stops an action, and an action with no
+adapter on the platform is refused by name rather than by a silent failure.
+
 `computer-control.js` owns the optional control window, primary-display capture, permission gate,
 coordinate validation, and platform pointer adapters. `action-guard.js` is the one gate in front of
 that path: it holds the saved profile (`locked`, `cautious`, `normal`, `autonomous`, `unlimited`),
@@ -315,7 +329,8 @@ System-tray configuration controls are grouped beneath Settings without changing
 underlying config keys.
 
 `games-window.js` opens independent, work-area-bounded windows for allowlisted game IDs.
-`renderer/games/` contains standalone logic for tic-tac-toe, Connect Four and 2048; `renderer/game.js`
+`renderer/games/` contains standalone logic for tic-tac-toe, Connect Four, rock paper scissors and
+2048; `renderer/game.js`
 provides their localized UI, delayed tic-tac-toe and Connect Four responses, cancels its timer on
 reset/page close, and reports 2048's target and no-moves outcomes. Connect Four keeps its grid in
 that renderer: a column named in chat or during a call is bounded by Main to 1–7, delivered to the

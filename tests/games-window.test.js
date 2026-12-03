@@ -5,12 +5,15 @@ test('local games open in independent windows and only their own renderer can cl
   class FakeWindow extends EventEmitter{constructor(options){super();this.options=options;this.closed=false;this.webContents={mainFrame:{},send(){}};windows.push(this);}isDestroyed(){return this.closed;}show(){}focus(){}removeMenu(){}loadURL(url){this.url=url;}close(){this.closed=true;this.emit('closed');}}
   const reactions=[];
   const games=createGamesWindow({BrowserWindow:FakeWindow,ipcMain,preload:'/game-preload',onReaction:(event)=>reactions.push(event)});
-  assert.ok(games.open('tic-tac-toe').ok);assert.ok(games.open('2048').ok);assert.ok(games.open('connect-four').ok);assert.equal(windows.length,3);assert.notEqual(windows[0].url,windows[1].url);assert.match(windows[2].url,/game=connect-four/);assert.equal(games.list().length,3);
+  assert.ok(games.open('tic-tac-toe').ok);assert.ok(games.open('2048').ok);assert.ok(games.open('connect-four').ok);assert.ok(games.open('rock-paper-scissors').ok);assert.equal(windows.length,4);assert.notEqual(windows[0].url,windows[1].url);assert.match(windows[2].url,/game=connect-four/);assert.match(windows[3].url,/game=rock-paper-scissors/);assert.equal(games.list().length,4);
   const close=handlers.get('games:close');const denied=close({sender:{},senderFrame:{}});assert.equal(denied.ok,false);
   const own=windows[0];assert.equal(close({sender:own.webContents,senderFrame:own.webContents.mainFrame}).ok,true);assert.equal(windows[0].closed,true);assert.equal(windows[1].closed,false);
   const reaction=handlers.get('games:reaction');assert.equal(reaction({sender:windows[1].webContents,senderFrame:windows[1].webContents.mainFrame},'big-merge').ok,true);
   assert.deepEqual(reactions,[{game:'2048',reaction:'big-merge'}]);
   assert.equal(reaction({sender:{},senderFrame:{}},'capri-win').ok,false);
+  assert.equal(reaction({sender:windows[3].webContents,senderFrame:windows[3].webContents.mainFrame},'round-win').ok,true);
+  assert.deepEqual(reactions.at(-1),{game:'rock-paper-scissors',reaction:'round-win'});
+  assert.equal(reaction({sender:windows[3].webContents,senderFrame:windows[3].webContents.mainFrame},'big-merge').ok,false,'a 2048 reaction does not belong to another game');
 });
 
 test('a column move reaches only the open connect-four window and reports its own result',async()=>{
@@ -35,8 +38,8 @@ test('game windows grow while staying within the display work area',()=>{
   const windows=[];const ipcMain={handle(){},on(){}};
   class FakeWindow extends EventEmitter{constructor(options){super();this.options=options;this.closed=false;this.webContents={mainFrame:{},send(){}};windows.push(this);}isDestroyed(){return this.closed;}show(){}focus(){}removeMenu(){}loadURL(url){this.url=url;}}
   const games=createGamesWindow({BrowserWindow:FakeWindow,ipcMain,preload:'/game-preload',screen:{getPrimaryDisplay:()=>({workAreaSize:{width:900,height:900}})}});
-  games.open('tic-tac-toe');games.open('2048');
-  assert.deepEqual(windows.map(({options})=>[options.width,options.height]),[[560,800],[570,760]]);
+  games.open('tic-tac-toe');games.open('2048');games.open('rock-paper-scissors');
+  assert.deepEqual(windows.map(({options})=>[options.width,options.height]),[[560,800],[570,760],[540,520]]);
 
   const constrained=[];
   class SmallWindow extends FakeWindow{constructor(options){super(options);constrained.push(options);}}

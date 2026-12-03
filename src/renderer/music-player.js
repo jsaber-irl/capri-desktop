@@ -102,6 +102,121 @@ function canSeek() {
   return Boolean(activeSession?.canSeek && durationSeconds() !== null);
 }
 
+/* ------------------------------------------------------- last session memory */
+
+// The card remembers where the listener was, and in which service, so reopening it does not start
+// from nothing. The record lives in this document's localStorage (the capri:// origin survives the
+// window closing) and holds only a validated service name, a Capri catalog ID and a bounded
+// position: no titles, no addresses and no paths.
+const MEMORY_KEY = 'capri.music.last';
+const MEMORY_VERSION = 1;
+const MEMORY_WRITE_MS = 5000;
+const MEMORY_MAX_POSITION = 24 * 60 * 60;
+
+let remembered = readMemory();
+let lastMemoryWrite = 0;
+let serviceRestored = false;
+let resumePosition = 0;
+let resumeApplied = false;
+
+function cleanServiceName(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9_-]/gu, '').slice(0, 24);
+}
+
+function cleanTrackId(value) {
+  return typeof value === 'string' && /^[a-z0-9_-]{1,80}$/iu.test(value) ? value : '';
+}
+
+// Anything that is not exactly the shape written below is ignored: an older record, a hand-edited
+// value or another document's key must never stop the player from opening.
+function readMemory() {
+  try {
+    const raw = window.localStorage?.getItem(MEMORY_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw);
+    if (!value || typeof value !== 'object' || value.version !== MEMORY_VERSION) return null;
+    const service = cleanServiceName(value.service);
+    const position = Number(value.position);
+    if (!service || !Number.isFinite(position) || position < 0 || position > MEMORY_MAX_POSITION) return null;
+    const at = Number(value.at);
+    return {
+      service,
+      trackId: service === 'local' ? cleanTrackId(value.trackId) : '',
+      position: Math.round(position * 10) / 10,
+      at: Number.isFinite(at) ? at : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeMemory(record) {
+  try {
+    window.localStorage?.setItem(MEMORY_KEY, JSON.stringify({ version: MEMORY_VERSION, ...record }));
+    return true;
+  } catch {
+    return false; // a full or disabled store never stops the player
+  }
+}
+
+// What is playing right now, in the same shape — or null when there is nothing to remember.
+function memorySnapshot() {
+  if (currentLocal && isLocalPlayback()) {
+    return { service: 'local', trackId: cleanTrackId(currentLocal.id), position: positionSeconds() };
+  }
+  if (activeSession) {
+    return { service: cleanServiceName(activeSession.service), trackId: '', position: positionSeconds() };
+  }
+  return null;
+}
+
+// Written on a slow timer while a track plays, and once when it pauses: never on every
+// timeupdate, and never while the player sits paused.
+function saveMemory({ force = false } = {}) {
+  try {
+    const now = Date.now();
+    if (!force && now - lastMemoryWrite < MEMORY_WRITE_MS) return false;
+    if (!force && !playing) return false;
+    const snapshot = memorySnapshot();
+    if (!snapshot?.service) return false;
+    const total = durationSeconds();
+    const raw = Number(snapshot.position);
+    const limit = Number.isFinite(total) && total > 0 ? Math.min(total, MEMORY_MAX_POSITION) : MEMORY_MAX_POSITION;
+    const position = Math.round(Math.min(Math.max(Number.isFinite(raw) ? raw : 0, 0), limit) * 10) / 10;
+    remembered = { service: snapshot.service, trackId: snapshot.trackId, position, at: now };
+    lastMemoryWrite = now;
+    return writeMemory(remembered);
+  } catch {
+    return false;
+  }
+}
+
+// A position only belongs to the Capri sound it was taken from.
+function rememberedPosition(song) {
+  if (!remembered || remembered.service !== 'local' || !song) return 0;
+  if (remembered.trackId !== cleanTrackId(song.id)) return 0;
+  const position = Number(remembered.position);
+  return Number.isFinite(position) && position > 3 ? position : 0;
+}
+
+function resumeLabel(song) {
+  const position = rememberedPosition(song);
+  return position ? `Reprendre à ${time(position)}` : '';
+}
+
+// Applied once, when the metadata of that same track is known; nothing ever plays by itself.
+function applyResume() {
+  if (!resumePosition || resumeApplied) return;
+  resumeApplied = true;
+  const planned = resumePosition;
+  resumePosition = 0;
+  const total = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+  if (total && planned >= total - 3) return; // it was the very end of the track: start from the top
+  try {
+    audio.currentTime = planned;
+  } catch { /* the next play simply starts from the beginning */ }
+}
+
 /* --------------------------------------------------------- favourite track */
 
 function likeKey() {
@@ -278,8 +393,12 @@ function renderSession(session) {
   if (!session) {
     playing = false;
     if (!isLocalPlayback()) { currentLocal = null; localTrackActive = false; }
+    const last = library.find((song) => rememberedPosition(song) > 0);
     title.textContent = 'Aucune session média active';
-    artist.textContent = 'Sons intégrés · lecteurs du système';
+    // The remembered sound is only offered: playing it stays the listener's decision.
+    artist.textContent = last
+      ? `Dernier son : ${last.title} · ${resumeLabel(last)}`
+      : 'Sons intégrés · lecteurs du système';
     setArt(DEFAULT_ART);
     setProgress(null, null);
     render();
@@ -356,6 +475,9 @@ async function playLocalTrack(local) {
   currentLocal = local;
   index = Math.max(0, songs.indexOf(`local:${local.id}`));
   activeSession = null;
+  // A remembered position belongs to this track only, and is applied once its metadata arrives.
+  resumePosition = rememberedPosition(local);
+  resumeApplied = false;
   audio.loop = false;
   audio.src = local.src;
   audio.load();
@@ -412,9 +534,16 @@ async function detectSessions() {
   renderSources(sessions);
   if (isLocalPlayback()) return;
   const previousId = activeSession?.id;
+  // On opening, the service the listener used last comes back instead of whichever player happens
+  // to be first; after that first look the usual order applies.
+  const rememberedService = !serviceRestored && remembered && remembered.service !== 'local'
+    ? sessions.find((session) => cleanServiceName(session.service) === remembered.service)
+    : null;
   const active = sessions.find((session) => previousId && session.id === previousId)
+    || rememberedService
     || sessions.find((session) => session.playing)
     || sessions[0];
+  serviceRestored = true;
   if (!active) { renderSession(null); return; }
   renderSession(active);
 }
@@ -423,6 +552,7 @@ function startProgressPolling() {
   clearInterval(progressTimer);
   progressTimer = setInterval(() => {
     if (document.hidden) return;
+    if (playing) saveMemory();
     detectSessions().catch(() => {});
   }, 2000);
 }
@@ -457,12 +587,15 @@ function renderSources(sessions = null, error = '') {
   capriSources.replaceChildren();
   for (const song of library) {
     const active = currentLocal?.id === song.id && isLocalPlayback();
+    // The sound the listener last stopped in offers its remembered position, unless it is the one
+    // already playing.
+    const resume = active && playing ? '' : resumeLabel(song);
     capriSources.append(sourceRow({
       label: song.title,
-      sublabel: [song.artist, song.mode].filter(Boolean).join(' · ') || 'Son Capri',
+      sublabel: [song.artist, song.mode, resume].filter(Boolean).join(' · ') || 'Son Capri',
       current: active,
       action: {
-        label: active ? (playing ? 'Pause' : 'Reprendre') : 'Lire',
+        label: active ? (playing ? 'Pause' : 'Reprendre') : (resume ? 'Reprendre' : 'Lire'),
         run: () => {
           if (active) { togglePlayback(); return; }
           void playLocalTrack(song);
@@ -496,9 +629,11 @@ function renderSources(sessions = null, error = '') {
   }
   for (const session of sessions) {
     const state = session.status === 'playing' ? 'en lecture' : session.status === 'paused' ? 'en pause' : session.status;
+    // The service the listener used last is named, so the choice is not silently forgotten.
+    const lastUsed = Boolean(remembered && remembered.service !== 'local' && cleanServiceName(session.service) === remembered.service);
     externalSources.append(sourceRow({
       label: session.title || 'Titre indisponible',
-      sublabel: [session.artist, session.app || session.service, state, session.note].filter(Boolean).join(' · '),
+      sublabel: [session.artist, session.app || session.service, state, lastUsed ? 'Dernier service utilisé' : '', session.note].filter(Boolean).join(' · '),
       current: activeSession?.id === session.id,
       action: {
         label: activeSession?.id === session.id ? 'Actif' : 'Choisir',
@@ -666,12 +801,14 @@ card?.addEventListener('pointercancel', endMove);
 
 audio.addEventListener('loadedmetadata', () => {
   if (!isLocalPlayback()) return;
+  applyResume();
   setProgress(audio.currentTime, audio.duration);
   renderProgress();
 });
 audio.addEventListener('timeupdate', () => {
   if (!isLocalPlayback() || dragging) return;
   setProgress(audio.currentTime, audio.duration);
+  saveMemory(); // throttled: a second-by-second write would churn the record for nothing
 });
 audio.addEventListener('durationchange', () => {
   if (!isLocalPlayback()) return;
@@ -687,6 +824,7 @@ audio.addEventListener('play', () => {
 audio.addEventListener('pause', () => {
   if (!isLocalPlayback()) return;
   playing = false;
+  saveMemory({ force: true }); // the position the listener stopped on
   render();
 });
 audio.addEventListener('ended', async () => {
@@ -701,6 +839,11 @@ audio.addEventListener('ended', async () => {
     return;
   }
   playing = false;
+  // A finished track starts from the top the next time: the remembered position is dropped.
+  if (remembered?.service === 'local') {
+    remembered = { ...remembered, position: 0 };
+    writeMemory(remembered);
+  }
   render();
   if (songs.length > 1) await stepLocal(1);
 });
@@ -757,7 +900,10 @@ el('close').addEventListener('click', closePlayer);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) detectSessions().catch(() => {});
 });
-window.addEventListener('pagehide', () => clearInterval(progressTimer));
+window.addEventListener('pagehide', () => {
+  saveMemory({ force: true });
+  clearInterval(progressTimer);
+});
 
 /* ------------------------------------------------------------------ startup */
 

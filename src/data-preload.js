@@ -16,4 +16,6 @@ contextBridge.exposeInMainWorld('dataTools', Object.freeze({
     category: String(category || ''),
   }),
   purgeAll: () => ipcRenderer.invoke('data-tools:purge-all'),
+  receipts: (limit = 5) => ipcRenderer.invoke('data-tools:receipts', { limit: Number(limit) || 5 }),
+  exportReceipt: (id = '') => ipcRenderer.invoke('data-tools:export-receipt', { id: String(id || '') }),
 }));

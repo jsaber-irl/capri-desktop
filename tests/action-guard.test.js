@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createActionGuard, PROFILES, DEFAULT_PROFILE, refusalMessage } = require('../src/main/action-guard');
+const { createActionGuard, PROFILES, DEFAULT_PROFILE, DEFAULT_SESSION_MINUTES, refusalMessage } = require('../src/main/action-guard');
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'capri-action-guard-'));
@@ -16,10 +16,18 @@ function fixture(t) {
 test('a fresh guard is cautious, allows a click and refuses a locked profile', (t) => {
   const guard = createActionGuard({ userData: fixture(t) });
   assert.equal(DEFAULT_PROFILE, 'cautious');
-  assert.deepEqual(guard.status(), {
-    profile: 'cautious', limits: PROFILES.cautious, stopped: false, stoppedAt: 0, usedLastHour: 0, undoable: 0,
-    exclusions: 0,
-  });
+  const status = guard.status();
+  assert.equal(status.profile, 'cautious');
+  assert.deepEqual(status.limits, PROFILES.cautious);
+  assert.equal(status.stopped, false);
+  assert.equal(status.stoppedAt, 0);
+  assert.equal(status.usedLastHour, 0);
+  assert.equal(status.undoable, 0);
+  assert.equal(status.exclusions, 0);
+  // an enabled guard always has a live maximum-duration stretch
+  assert.equal(status.session.minutes, DEFAULT_SESSION_MINUTES);
+  assert.equal(status.session.expiresAt, status.session.startedAt + DEFAULT_SESSION_MINUTES * 60 * 1000);
+  assert.equal(status.session.remainingMs > 0, true);
   assert.deepEqual(guard.authorize(), { ok: true, reason: '', limits: PROFILES.cautious, used: 0 });
   guard.setProfile('locked');
   assert.equal(guard.authorize().reason, 'locked');
@@ -41,7 +49,8 @@ test('the unlimited profile never rate-limits, though the journal still counts',
 
 test('the hourly limit counts executed clicks only and names a rate limit', (t) => {
   let now = 1_000_000;
-  const guard = createActionGuard({ userData: fixture(t), clock: () => now });
+  // this test is about the hourly window alone, so its session maximum is turned off
+  const guard = createActionGuard({ userData: fixture(t), clock: () => now, sessionMinutes: 0 });
   for (let i = 0; i < PROFILES.cautious.actionsPerHour; i++) {
     guard.record({ kind: 'click', origin: 'desktop-control', target: 'bouton', outcome: 'executed' });
   }
@@ -163,9 +172,57 @@ test('each refusal names its own rule instead of blaming a stop', () => {
   assert.match(refusalMessage('locked'), /Verrouillé/);
   assert.match(refusalMessage('rate-limited'), /limite horaire/i);
   assert.match(refusalMessage('excluded'), /zone/i);
-  const messages = new Set(['stopped', 'locked', 'rate-limited', 'excluded'].map(refusalMessage));
-  assert.equal(messages.size, 4);
+  assert.match(refusalMessage('session-expired'), /durée maximale/i);
+  const messages = new Set(['stopped', 'locked', 'rate-limited', 'excluded', 'session-expired'].map(refusalMessage));
+  assert.equal(messages.size, 5);
   assert.match(refusalMessage('something-else'), /garde-fou/i);
+});
+
+test('a session expires after its maximum duration and resumes only on an explicit resume', (t) => {
+  let now = 5_000_000;
+  const guard = createActionGuard({ userData: fixture(t), clock: () => now, sessionMinutes: 15 });
+  assert.equal(guard.status().session.minutes, 15);
+  assert.equal(guard.status().session.expiresAt, now + 15 * 60 * 1000);
+  assert.equal(guard.authorize().ok, true);
+  now += 15 * 60 * 1000 - 1;
+  assert.equal(guard.authorize().ok, true);
+  now += 1;
+  assert.equal(guard.authorize().reason, 'session-expired');
+  assert.equal(guard.status().session.remainingMs, 0);
+  // the guard does not restart itself: only the user does, and that resets the stretch
+  assert.equal(guard.authorize().reason, 'session-expired');
+  now += 1000;
+  assert.equal(guard.resume().session.startedAt, now);
+  assert.equal(guard.authorize().ok, true);
+  // choosing a profile is the user's explicit "go ahead" as well
+  now += 16 * 60 * 1000;
+  assert.equal(guard.authorize().reason, 'session-expired');
+  guard.setProfile('normal');
+  assert.equal(guard.authorize().ok, true);
+  // 0 removes the maximum without touching the hourly limit
+  guard.configure({ sessionMinutes: 0 });
+  now += 48 * 60 * 60 * 1000;
+  assert.equal(guard.authorize().ok, true);
+  assert.equal(guard.status().session.minutes, 0);
+  assert.equal(guard.status().session.remainingMs, null);
+  // re-arming one starts a fresh stretch, and a negative value is read as "no maximum"
+  guard.configure({ sessionMinutes: 1 });
+  assert.equal(guard.authorize().ok, true);
+  now += 60 * 1000;
+  assert.equal(guard.authorize().reason, 'session-expired');
+  guard.configure({ sessionMinutes: -5 });
+  assert.equal(guard.status().session.minutes, 0);
+  assert.equal(guard.authorize().ok, true);
+});
+
+test('a change of exclusion zones leaves the session timer alone', (t) => {
+  let now = 6_000_000;
+  const guard = createActionGuard({ userData: fixture(t), clock: () => now, sessionMinutes: 10 });
+  now += 9 * 60 * 1000;
+  guard.configure({ exclusions: [{ x: 0, y: 0, width: 10, height: 10 }] });
+  assert.equal(guard.status().session.startedAt, 6_000_000, 'drawing a zone does not hand out a new stretch');
+  now += 60 * 1000;
+  assert.equal(guard.authorize().reason, 'session-expired');
 });
 
 test('the undo stack keeps the last twenty actions and never holds an inverse twice over', async (t) => {

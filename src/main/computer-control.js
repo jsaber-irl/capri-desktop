@@ -1,4 +1,5 @@
 'use strict';
+const { refusal } = require('./refusals');
 
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -52,12 +53,9 @@ function createComputerControl({ BrowserWindow, ipcMain, desktopCapturer, screen
   // stop. Without a guard (unit tests, older callers) the check is a no-op.
   const checkGuard = (options) => (guard ? guard.authorize(options) : { ok: true, reason: '' });
   const guardRecord = (entry) => { try { guard?.record(entry); } catch {} };
-  const gateReason = (reason) => reason === 'stopped' ? 'Capri est arrêtée : reprenez les actions depuis son menu.'
-    : reason === 'locked' ? 'Le profil d’actions verrouillé refuse toute action.'
-      : reason === 'rate-limited' ? 'La limite d’actions de l’heure est atteinte.'
-        : reason === 'excluded' ? 'Ce point est dans une zone d’écran exclue.'
-          : reason === 'task-expired' ? 'Cette demande a duré trop longtemps. Rien n’a été cliqué.'
-            : 'Action refusée.';
+  // The same sentences the guard, the mover and the PC adapters use (refusals.js): a refusal
+  // reads the same wherever it happens.
+  const gateReason = (reason) => refusal(reason, 'fr');
   function showCursor(point) {
     if (!cursorWin || cursorWin.isDestroyed()) {
       cursorWin = new BrowserWindow({ width: 32, height: 32, frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true, focusable: false, resizable: false, hasShadow: false, show: false, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });

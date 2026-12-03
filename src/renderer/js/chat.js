@@ -99,6 +99,7 @@ const OPEN_PATH_ASK = /\b(?:open|ouvre|ouvrir|lance|démarre)\b\s+(?:(?:the|le|l
 const OPEN_DIRECT_PATH_ASK = /\b(?:open|ouvre|ouvrir|lance|démarre)\b\s+(.+)/iu;
 const MUSIC_PLAYER_ASK = /\b(?:open|launch|start|show|ouvre|ouvrir|lance|affiche)\b.*\b(?:(?:mini\s+)?(?:music|musique)\s+(?:player|lecteur)|mini[-\s]?lecteur)\b|\b(?:(?:mini\s+)?(?:music|musique)\s+(?:player|lecteur)|mini[-\s]?lecteur)\b.*\b(?:open|ouvre|lance|affiche)\b/i;
 const TRANSLATION_ASK = /\b(?:translate|traduire|traduis|traduit|traduisez|translation|traduction)\b.*\b(?:file|fichier|document|page|web|site|url)\b|\b(?:file|fichier|document|page|web|site|url)\b.*\b(?:translate|traduire|traduis|traduit|traduisez|translation|traduction)\b/i;
+const RPS_ASK = /\b(?:rock[\s-]*paper[\s-]*scissors|pierre[\s-]*(?:papier|feuille)[\s-]*ciseaux|chifoumi)\b|камень[\s-]*ножницы[\s-]*бумага/iu;
 const CHESS_ASK = /\b(?:play|let'?s play|chess)\b|\b(?:jouons|jouer|partie|échecs|echecs)\b|шахмат/iu;
 const CONNECT4_ASK = /\b(?:puissance[\s-]*(?:4|quatre)|connect[\s-]*(?:4|four))\b|(?:четыре|4)\s+в\s+ряд|соедини\s+четыре/iu;
 const COLUMN_NUMBER = String.raw`(\d|un|une|deux|trois|quatre|cinq|six|sept|one|two|three|four|five|six|seven|один|одну|два|три|четыре|пять|шесть|семь)`;
@@ -924,6 +925,7 @@ export class Chat {
     }
     const columnMove = (this.askedConnect4Move || Chat.prototype.askedConnect4Move).call(this, text);
     if (columnMove) return columnMove; // (before chess: "jouer en colonne 4" contains "jouer")
+    if (RPS_ASK.test(text)) return { kind: 'rockPaperScissors' }; // (before chess: "jouons au chifoumi" contains "jouons")
     if (CONNECT4_ASK.test(text)) return { kind: 'connect4' }; // (before chess: "jouons" is in both)
     if (CHESS_ASK.test(text)) return { kind: 'chess' };
     if (SCREENSHOT_ASK.test(text)) return { kind: 'screenshot' };
@@ -1128,10 +1130,15 @@ export class Chat {
       const fr = this.brain.lang === 'fr';
       const run = (request) => this.host.pcDo?.(request);
       const failed = fr ? 'Je n’ai pas pu effectuer cette action sur ce système.' : 'I could not perform that action on this system.';
+      // One shared refusal vocabulary (src/main/refusals.js): an action with no adapter here says
+      // so in her own words, instead of reading as a success or a silent failure.
+      const refused = (result) => !result || result?.code === 'unsupported-platform';
+      const refusalLine = (result) => (typeof result?.message === 'string' ? result.message : failed);
       if (asked.what === 'power') {
         if (asked.power === 'cancel') {
           const result = await run({ action: 'power', what: 'cancel' });
-          return result ? { line: pc.cancelled || (fr ? 'Arrêt programmé annulé.' : 'Scheduled shutdown cancelled.'), face: 'smug' } : { line: failed, face: 'aside' };
+          if (refused(result)) return { line: refusalLine(result), face: 'aside' };
+          return { line: pc.cancelled || (fr ? 'Arrêt programmé annulé.' : 'Scheduled shutdown cancelled.'), face: 'smug' };
         }
         const key = asked.power;
         const when = asked.seconds > 30 ? `${fr ? 'dans' : 'in'} ${span(asked.seconds * 1000)}` : (pc.now || (fr ? 'dans 30 secondes' : 'in 30 seconds'));
@@ -1143,11 +1150,12 @@ export class Chat {
       }
       if (asked.what === 'settings') {
         const result = await run({ action: 'settings', page: asked.page });
-        return result ? { line: fmt(pc.settings, { page: pc.pages[asked.page] }), face: 'smug' } : { line: failed, face: 'aside' };
+        if (refused(result)) return { line: refusalLine(result), face: 'aside' };
+        return { line: fmt(pc.settings, { page: pc.pages[asked.page] }), face: 'smug' };
       }
       if (asked.what === 'info') {
         const result = await run({ action: 'info', what: asked.info });
-        if (!result) return { line: failed, face: 'aside' };
+        if (refused(result)) return { line: refusalLine(result), face: 'aside' };
         const gb = (bytes) => `${(bytes / 1024 ** 3).toFixed(bytes < 100 * 1024 ** 3 ? 1 : 0)} ${pc.gb || 'GB'}`;
         if (asked.info === 'battery') {
           if (result.none) return { line: pc.noBattery, face: 'look' };
@@ -1159,7 +1167,7 @@ export class Chat {
       }
       if (asked.what === 'volume') {
         const result = await run({ action: 'volume', level: asked.level, mute: asked.mute });
-        if (!result) return { line: failed, face: 'aside' };
+        if (refused(result)) return { line: refusalLine(result), face: 'aside' };
         return { line: asked.mute === true ? pc.muted : asked.mute === false ? pc.unmuted : fmt(pc.volume, { level: result.level }), face: 'smug' };
       }
       if (asked.what === 'timer') {
@@ -1171,18 +1179,23 @@ export class Chat {
       }
       if (asked.what === 'snip') {
         const result = await run({ action: 'snip' });
-        return result ? { line: pc.snip, face: 'smug' } : { line: failed, face: 'aside' };
+        if (refused(result)) return { line: refusalLine(result), face: 'aside' };
+        return { line: pc.snip, face: 'smug' };
       }
       if (asked.what === 'tidy') {
         const result = await run({ action: 'tidy', back: asked.back });
-        return result ? { line: asked.back ? pc.back : pc.tidy, face: 'smug' } : { line: failed, face: 'aside' };
+        if (refused(result)) return { line: refusalLine(result), face: 'aside' };
+        return { line: asked.back ? pc.back : pc.tidy, face: 'smug' };
       }
       if (asked.what === 'theme') {
         const result = await run({ action: 'theme', dark: asked.dark });
-        return result ? { line: asked.dark ? pc.dark : pc.light, face: 'smug' } : { line: failed, face: 'aside' };
+        if (refused(result)) return { line: refusalLine(result), face: 'aside' };
+        return { line: asked.dark ? pc.dark : pc.light, face: 'smug' };
       }
       if (asked.what === 'arrange') {
         const results = await Promise.all(asked.places.map(({ name, side }) => run({ action: 'arrange', name, side })));
+        const blocked = results.find((result) => result?.code === 'unsupported-platform');
+        if (blocked) return { line: refusalLine(blocked), face: 'aside' };
         const placed = results.filter((result) => result?.found).map((result, index) => fmt(pc.placed, { app: result.name || asked.places[index].name, side: pc.sides[asked.places[index].side] }));
         return placed.length ? { line: placed.join(' '), face: 'smug' } : { line: failed, face: 'aside' };
       }
@@ -1222,6 +1235,12 @@ export class Chat {
         over: fr ? 'La partie est terminée. Demande-moi une nouvelle partie.' : ru ? 'Партия окончена. Попроси меня начать новую.' : 'The game is over. Ask me for a new game.',
       };
       return { line: lines[result?.error] || (fr ? 'Je n’ai pas pu jouer ce coup.' : ru ? 'Не удалось сделать этот ход.' : 'I could not play that move.'), face: 'aside' };
+    }
+    if (asked.kind === 'rockPaperScissors') {
+      const result = await this.host.openLocalGame?.('rock-paper-scissors');
+      const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
+      if (!result?.ok) return { line: result?.error || (fr ? 'Je n’ai pas pu ouvrir la table de pierre-feuille-ciseaux.' : ru ? 'Не удалось открыть игру «камень-ножницы-бумага».' : 'I could not open rock paper scissors.'), face: 'aside' };
+      return { line: fr ? 'La table est prête. Choisis Pierre, Feuille ou Ciseaux ; premier à trois points.' : ru ? 'Стол готов. Выбери камень, бумагу или ножницы; до трёх очков.' : 'The table is ready. Pick Rock, Paper or Scissors; first to three points.', face: 'smug' };
     }
     if (asked.kind === 'connect4') {
       const result = await this.host.openLocalGame?.('connect-four');

@@ -11,6 +11,7 @@ const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { shell, screen } = require('electron');
 
+const { refusal } = require('./refusals');
 const apps = require('./apps');
 const upkeep = require('./unkeep');
 const devices = require('./devices');
@@ -430,9 +431,22 @@ const WHERE = new Set([
   'desktop',
 ]);
 
+// What this platform can really do. A missing adapter is a refusal the user can read, never a
+// silent `false` that her chat would have to guess at.
+const WINDOWS_ONLY = new Set(['tidy', 'theme', 'power', 'arrange']);
+
+function supported(action) {
+  if (WINDOWS_ONLY.has(action)) return WIN;
+  if (action === 'volume') return WIN || MAC;
+  return true;
+}
+
 // Main entry point from her chat (main.js).
-// progress(p) reports long-running operations to the renderer.
-function act(req = {}, { display, progress = () => {} } = {}) {
+// progress(p) reports long-running operations to the renderer, lang picks the refusal's language.
+function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
+  if (!supported(req.action)) {
+    return { ok: false, code: 'unsupported-platform', message: refusal('unsupported-platform', lang) };
+  }
   const where = WHERE.has(req.where)
     ? req.where
     : 'pictures';

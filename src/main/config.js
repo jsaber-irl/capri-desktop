@@ -108,6 +108,7 @@ const DEFAULTS = {
   computerControlPreview: false, // show the compact upper-right screen preview while desktop control is enabled
   actionProfile: 'cautious', // what desktop actions are allowed: 'locked', 'cautious' (20 an hour), 'normal' (60), 'autonomous' (200) or 'unlimited'
   actionExclusions: [], // screen rectangles ({ x, y, width, height } in display coordinates) no guarded click may land in
+  actionMaxMinutes: 60, // how long guarded actions stay allowed before they must be resumed (0: no maximum)
   macAutomationGranted: {}, // Apple Events targets already authorised ({ spotify: true, deezer: true… }): shown as authorised when the macOS permissions window opens
   ears: false,       // she listens to your microphone and writes down what you say (stt.js, ears.js)
   sttEngine: 'groq', // who turns your voice into text: 'groq', 'openai' or 'custom' (OpenAI-compatible)

@@ -49,6 +49,8 @@ const { createDrawWindow } = require('./draw-window');
 const { createComputerControl } = require('./computer-control');
 const { createZonePicker } = require('./zone-picker');
 const { createActionGuard, DEFAULT_PROFILE: DEFAULT_ACTION_PROFILE, refusalMessage } = require('./action-guard');
+const { actionMenuItems } = require('./action-menu');
+const { moverRefusal } = require('./refusals');
 const { createDataWindow } = require('./data-window');
 const { createEditorWindow } = require('./editor-window');
 const { createActionJournalWindow } = require('./action-journal-window');
@@ -251,6 +253,8 @@ const actionGuard = createActionGuard({
   userData: app.getPath('userData'),
   profile: config.load().actionProfile || DEFAULT_ACTION_PROFILE,
   exclusions: config.load().actionExclusions,
+  // No stretch of allowed actions lasts forever: after this many minutes the user resumes.
+  sessionMinutes: config.load().actionMaxMinutes,
 });
 const actionJournalWindow = createActionJournalWindow({
   BrowserWindow,
@@ -1184,6 +1188,7 @@ function updateConfig(patch) {
   if (did('ears', 'pushToTalk')) registerPushToTalk();
   if (did('actionProfile')) actionGuard.setProfile(config.load().actionProfile || DEFAULT_ACTION_PROFILE);
   if (did('actionExclusions')) actionGuard.configure({ exclusions: config.load().actionExclusions });
+  if (did('actionMaxMinutes')) actionGuard.configure({ sessionMinutes: config.load().actionMaxMinutes });
   if (did('ttsEngine', 'chatterboxDir', 'chatterboxUrl', 'chatterboxAuto', 'chatterboxDevice', 'hfEndpoint')) chatterbox.sync(config.load()).catch(() => {});
   if (did('chatModel', 'provider')) { applyTuning(); tuneSoon(); } // (another model: another measurement)
   if (did('ollamaDir')) ollamaHost.stop(false);
@@ -1456,6 +1461,7 @@ function buildTray() {
     { label: text3('Échecs','Chess','Шахматы'), click: () => chessWindow.show() },
     { label: text3('Morpion contre Capri','Tic-tac-toe vs Capri','Крестики-нолики с Capri'), click: () => gamesWindow.open('tic-tac-toe') },
     { label: text3('Puissance 4 contre Capri','Connect Four vs Capri','Четыре в ряд с Capri'), click: () => gamesWindow.open('connect-four') },
+    { label: text3('Pierre-feuille-ciseaux contre Capri','Rock paper scissors vs Capri','Камень-ножницы-бумага с Capri'), click: () => gamesWindow.open('rock-paper-scissors') },
     { label: '2048', click: () => gamesWindow.open('2048') },
   ];
   const toolItems = [
@@ -1572,46 +1578,27 @@ function buildTray() {
     { label: t.cursor, type: 'checkbox', checked: cfg.capriCursor === true, click: (item) => updateConfig({ capriCursor: item.checked }) },
     { label: text3('Autoriser le contrôle du bureau','Allow desktop control','Разрешить управление рабочим столом'), type: 'checkbox', checked: cfg.computerControl === true, click: (item) => { updateConfig({ computerControl: item.checked }); if (item.checked && config.load().computerControlPreview === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
     { label: text3('Afficher l’aperçu compact en haut à droite','Show compact top-right preview','Показывать компактный предпросмотр справа вверху'), type: 'checkbox', enabled: cfg.computerControl === true, checked: cfg.computerControlPreview === true, click: (item) => { updateConfig({ computerControlPreview: item.checked }); if (item.checked && config.load().computerControl === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
-    ...(() => {
-      const status = actionGuard.status();
-      const profiles = [
-        ['cautious', text3('Prudent (20 actions/heure)','Cautious (20 actions an hour)','Осторожный (20 действий в час)')],
-        ['normal', text3('Normal (60 actions/heure)','Normal (60 actions an hour)','Обычный (60 действий в час)')],
-        ['autonomous', text3('Autonome (200 actions/heure)','Autonomous (200 actions an hour)','Автономный (200 действий в час)')],
-        ['unlimited', text3('Sans limite (aucune limite horaire)','Unlimited (no hourly limit)','Без ограничений (без часового лимита)')],
-        ['locked', text3('Verrouillé (aucune action)','Locked (no actions)','Заблокировано (без действий)')],
-      ];
-      return [{ label: text3('Actions de Capri','Capri’s actions','Действия Capri'), submenu: [
-        ...profiles.map(([value, label]) => ({
-          label, type: 'radio', checked: (cfg.actionProfile || DEFAULT_ACTION_PROFILE) === value,
-          click: () => updateConfig({ actionProfile: value }),
-        })),
-        { type: 'separator' },
-        { label: text3('Définir une zone d’exclusion…','Define an exclusion zone…','Задать зону исключения…'),
-          click: () => zonePicker.open() },
-        { label: text3(`Retirer les zones d’exclusion (${status.exclusions})`,`Remove exclusion zones (${status.exclusions})`,`Удалить зоны исключения (${status.exclusions})`),
-          enabled: status.exclusions > 0,
-          click: () => { updateConfig({ actionExclusions: [] }); rebuildTray(); } },
-        { type: 'separator' },
-        { label: text3('Annuler la dernière action','Undo the last action','Отменить последнее действие'),
-          enabled: actionGuard.undoable().length > 0,
-          click: async () => { await actionGuard.undoLast(); rebuildTray(); } },
-        { label: status.stopped
-          ? text3('Reprendre les actions','Resume actions','Возобновить действия')
-          : text3('Arrêter les actions (Ctrl+Alt+X)','Stop actions (Ctrl+Alt+X)','Остановить действия (Ctrl+Alt+X)'),
-          click: () => {
-            if (actionGuard.stopped()) actionGuard.resume();
-            else stopDesktopActions();
-            rebuildTray();
-          } },
-        { label: text3('Voir le journal des actions…','View the action journal…','Открыть журнал действий…'), click: () => actionJournalWindow.show() },
-        { label: text3('Effacer le journal','Clear the journal','Очистить журнал'), click: () => { actionGuard.clearJournal(); rebuildTray(); } },
-        ...actionGuard.entries({ limit: 3 }).map((entry) => ({
-          label: `${entry.kind} — ${entry.outcome}${entry.target ? ` — ${entry.target}` : ''}`,
-          enabled: false,
-        })),
-      ] }];
-    })(),
+    ...actionMenuItems({
+      cfg,
+      status: actionGuard.status(),
+      text3,
+      actions: {
+        setProfile: (profile) => updateConfig({ actionProfile: profile }),
+        setMaxMinutes: (minutes) => { updateConfig({ actionMaxMinutes: minutes }); rebuildTray(); },
+        openZonePicker: () => zonePicker.open(),
+        clearZones: () => { updateConfig({ actionExclusions: [] }); rebuildTray(); },
+        undo: async () => { await actionGuard.undoLast(); rebuildTray(); },
+        toggleStop: () => {
+          if (actionGuard.stopped()) actionGuard.resume();
+          else stopDesktopActions();
+          rebuildTray();
+        },
+        openJournal: () => actionJournalWindow.show(),
+        clearJournal: () => { actionGuard.clearJournal(); rebuildTray(); },
+        undoable: actionGuard.undoable().length,
+        entries: actionGuard.entries({ limit: 3 }),
+      },
+    }),
     { label: text3('Gaming Mode','Gaming Mode','Игровой режим'), type: 'checkbox', checked: cfg.gamingMode === true, click: (item) => updateConfig({ gamingMode: item.checked }) },
     { label: t.discord, submenu: [{ label: t.discordPresence, type: 'checkbox', checked: cfg.discordPresence !== false, click: (item) => updateConfig({ discordPresence: item.checked }) }] },
     { label: t.mods, submenu: modeMods },
@@ -1741,6 +1728,7 @@ function buildTray() {
       { label: text3('Échecs','Chess','Шахматы'), click: () => chessWindow.show() },
       { label: text3('Morpion contre Capri','Tic-tac-toe vs Capri','Крестики-нолики с Capri'), click: () => gamesWindow.open('tic-tac-toe') },
       { label: text3('Puissance 4 contre Capri','Connect Four vs Capri','Четыре в ряд с Capri'), click: () => gamesWindow.open('connect-four') },
+      { label: text3('Pierre-feuille-ciseaux contre Capri','Rock paper scissors vs Capri','Камень-ножницы-бумага с Capri'), click: () => gamesWindow.open('rock-paper-scissors') },
       { label: '2048', click: () => gamesWindow.open('2048') },
     ] },
     { label: text3('Tableau de dessin…','Drawing board…','Рисование…'), click: () => drawWindow.show() },
@@ -2653,6 +2641,7 @@ function registerIpc() {
     const result = await Promise.resolve(system.act(request, {
       display: targetDisplay(),
       progress: (p) => overlay?.webContents.send('pc:progress', p), // what takes a while: in her ticker
+      lang: resolveLang(config.load().lang),
     })).catch(() => null);
     if (settingLevel && Number.isFinite(before?.level) && result) {
       actionGuard.rememberUndo({
@@ -3010,8 +2999,12 @@ function registerIpc() {
   });
   // the window she has taken over (possession.js): hold it, move it, let go; it goes back where it was
   ipcMain.handle('window:grab', (_e, id) => {
-    if (actionGuard.stopped()) return { ok: false, why: 'stopped' };
-    return Number.isSafeInteger(id) && mover ? mover.grab(id) : { ok: false, why: 'unknown' };
+    // A refused grab says why, in the same words as every other refusal: she never leaves the
+    // user with a window that silently did not move.
+    const lang = resolveLang(config.load().lang);
+    if (actionGuard.stopped()) return { ok: false, why: 'stopped', message: moverRefusal('stopped', lang) };
+    const held = Number.isSafeInteger(id) && mover ? mover.grab(id) : { ok: false, why: 'unknown' };
+    return held?.ok ? held : { ...held, message: moverRefusal(held?.why, lang) };
   });
   ipcMain.on('window:move', (_e, m) => {
     if (!mover || !Number.isSafeInteger(m?.id)) return;

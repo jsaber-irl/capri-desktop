@@ -18,6 +18,12 @@ const DEFAULT_PROFILE = 'cautious';
 const MAX_JOURNAL = 500;
 const MAX_TEXT = 120;
 const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+// No stretch of allowed actions lasts forever: after this long, the user must explicitly
+// resume. 0 (or a non-finite value) means no maximum, which is what "unlimited" users expect
+// from this one timer.
+const DEFAULT_SESSION_MINUTES = 60;
+const MAX_SESSION_MINUTES = 24 * 60;
 const MAX_UNDO = 20;
 const UNDO_TTL = 5 * 60 * 1000;
 const OUTCOMES = new Set(['executed', 'refused', 'failed', 'cancelled']);
@@ -35,18 +41,19 @@ function cleanKind(value) {
   return KINDS.has(kind) ? kind : 'unknown';
 }
 
-// Why a guarded action was refused, in the user's words: stopped, locked, the
-// hourly limit and an excluded screen area are different problems and must not
-// read as the same message.
-const REFUSALS = Object.freeze({
-  stopped: 'Les actions de Capri sont arrêtées. Reprenez-les depuis le menu Actions.',
-  locked: 'Le profil Verrouillé interdit les actions de Capri.',
-  'rate-limited': 'La limite horaire du profil d’actions est atteinte.',
-  excluded: 'Ce point de l’écran est dans une zone exclue des actions de Capri.',
-});
+// Why a guarded action was refused, in the user's words: stopped, locked, the hourly limit and
+// an excluded screen area are different problems and must not read as the same message. The
+// sentences live in refusals.js so the window mover and the PC adapters say the same thing.
+const { refusal } = require('./refusals');
 
 function refusalMessage(reason) {
-  return REFUSALS[reason] || 'Cette action est refusée par le garde-fou.';
+  return refusal(reason, 'fr');
+}
+
+// Minutes until actions must be resumed: a positive, bounded number, or 0 for no maximum.
+function cleanSessionMinutes(value) {
+  const minutes = Math.floor(Number(value));
+  return Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes, MAX_SESSION_MINUTES) : 0;
 }
 
 // A screen rectangle in display coordinates (the same space as click points):
@@ -76,7 +83,7 @@ function normalizeEntry(entry, now) {
 // short target label ("bouton Enregistrer"), not page text, arguments or paths.
 function createActionGuard({
   userData, profile = DEFAULT_PROFILE, clock = () => Date.now(), fsx = fs, onStop = () => {},
-  exclusions = [],
+  exclusions = [], sessionMinutes = DEFAULT_SESSION_MINUTES,
 } = {}) {
   if (!userData) throw new Error('A user-data directory is required.');
   const file = path.join(userData, 'action-journal.json');
@@ -86,6 +93,8 @@ function createActionGuard({
   let undos = []; // in memory only: an inverse is a function, not something to reload
   let undoSeq = 0;
   let zones = []; // screen rectangles no click may land in
+  let sessionLimit = cleanSessionMinutes(sessionMinutes);
+  let sessionStartedAt = clock(); // when the current allowed stretch began
 
   function readJournal() {
     if (journal) return journal;
@@ -117,6 +126,27 @@ function createActionGuard({
     return { ...PROFILES[currentProfile] };
   }
 
+  // A new stretch starts whenever the user does something deliberate: resume, or changing the
+  // profile. Starting Capri counts as one too, so an enabled guard always has a live session.
+  function restartSession() {
+    sessionStartedAt = clock();
+    return sessionStartedAt;
+  }
+
+  function sessionExpired() {
+    return sessionLimit > 0 && clock() - sessionStartedAt >= sessionLimit * MINUTE;
+  }
+
+  function sessionStatus() {
+    const expiresAt = sessionLimit > 0 ? sessionStartedAt + sessionLimit * MINUTE : 0;
+    return {
+      minutes: sessionLimit,
+      startedAt: sessionStartedAt,
+      expiresAt,
+      remainingMs: sessionLimit > 0 ? Math.max(0, expiresAt - clock()) : null,
+    };
+  }
+
   function usedLastHour() {
     const since = clock() - HOUR;
     // An undo puts things back where they were; it does not spend the hourly budget.
@@ -136,6 +166,7 @@ function createActionGuard({
     const used = usedLastHour();
     if (stoppedAt) return { ok: false, reason: 'stopped', limits: rules, used };
     if (rules.actionsPerHour <= 0) return { ok: false, reason: 'locked', limits: rules, used: 0 };
+    if (sessionExpired()) return { ok: false, reason: 'session-expired', limits: rules, used };
     if (excluded(point)) return { ok: false, reason: 'excluded', limits: rules, used };
     if (used >= rules.actionsPerHour) return { ok: false, reason: 'rate-limited', limits: rules, used };
     return { ok: true, reason: '', limits: rules, used };
@@ -194,8 +225,15 @@ function createActionGuard({
     return status();
   }
 
-  function configure({ exclusions: nextZones = zones } = {}) {
+  // `exclusions` and `sessionMinutes` are independent: a configuration change of the timer
+  // starts a fresh stretch, because the user asked for one right now.
+  function configure({ exclusions: nextZones = zones, sessionMinutes: nextSession = sessionLimit } = {}) {
     zones = (Array.isArray(nextZones) ? nextZones : []).map(cleanRect).filter(Boolean).slice(0, MAX_EXCLUSIONS);
+    const minutes = cleanSessionMinutes(nextSession);
+    if (minutes !== sessionLimit) {
+      sessionLimit = minutes;
+      restartSession();
+    }
     return status();
   }
 
@@ -210,6 +248,7 @@ function createActionGuard({
       usedLastHour: usedLastHour(),
       undoable: undoable().length,
       exclusions: zones.length,
+      session: sessionStatus(),
     };
   }
 
@@ -227,6 +266,7 @@ function createActionGuard({
   function setProfile(name) {
     if (!Object.hasOwn(PROFILES, name)) throw new Error('Unknown action profile.');
     currentProfile = name;
+    restartSession(); // choosing a profile is the user's explicit "go ahead"
     return status();
   }
 
@@ -234,7 +274,7 @@ function createActionGuard({
     authorize,
     record,
     stop,
-    resume: () => { stoppedAt = 0; return status(); },
+    resume: () => { stoppedAt = 0; restartSession(); return status(); },
     stopped: () => stoppedAt !== 0,
     status,
     rememberUndo,
@@ -247,4 +287,4 @@ function createActionGuard({
   };
 }
 
-module.exports = { createActionGuard, PROFILES, DEFAULT_PROFILE, refusalMessage };
+module.exports = { createActionGuard, PROFILES, DEFAULT_PROFILE, DEFAULT_SESSION_MINUTES, refusalMessage };

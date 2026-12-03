@@ -7,9 +7,39 @@ const boardEl = document.getElementById('board');
 const message = document.getElementById('message');
 const title = document.getElementById('game-title');
 const copy = {
-  fr: { ttt: 'Morpion contre Capri', your: 'À toi : X · Capri : O', think: 'Capri réfléchit…', draw: 'Égalité. Nouvelle partie ?', youWin: 'Partie terminée : tu as gagné.', capriWin: 'Partie terminée : Capri a gagné.', blocked: 'Capri réfléchit…', threat: 'Capri réfléchit…', thinking: 'Capri réfléchit…', gameOver: 'Plus de coup possible. Nouvelle partie ?', won2048: '2048 atteint.', canContinue: 'Tu peux continuer.', bigMerge: 'Déplacement effectué.', highTile: 'Déplacement effectué.', restart: 'Nouvelle partie', close: 'Fermer le jeu', keyHelp: 'Flèches ou glissement · Échap ferme cette fenêtre.', c4: 'Puissance 4 contre Capri', c4your: 'À toi : rouge · Capri : jaune', c4help: 'Clique une colonne pour lâcher un jeton · Échap ferme cette fenêtre.' },
-  en: { ttt: 'Tic-tac-toe vs Capri', your: 'Your turn: X · Capri: O', think: 'Capri is thinking…', draw: 'Draw. Start a new game?', youWin: 'Game over: you won.', capriWin: 'Game over: Capri won.', blocked: 'Capri is thinking…', threat: 'Capri is thinking…', thinking: 'Capri is thinking…', gameOver: 'No moves left. Start a new game?', won2048: '2048 reached.', canContinue: 'You can keep playing.', bigMerge: 'Move complete.', highTile: 'Move complete.', restart: 'New game', close: 'Close game', keyHelp: 'Arrow keys or swipe · Escape closes this window.', c4: 'Connect Four vs Capri', c4your: 'Your turn: red · Capri: yellow', c4help: 'Click a column to drop a token · Escape closes this window.' },
-  ru: { ttt: 'Крестики-нолики с Capri', your: 'Твой ход: X · Capri: O', think: 'Capri думает…', draw: 'Ничья. Начать заново?', youWin: 'Игра окончена: ты победил.', capriWin: 'Игра окончена: победила Capri.', blocked: 'Capri думает…', threat: 'Capri думает…', thinking: 'Capri думает…', gameOver: 'Ходов больше нет. Начать заново?', won2048: 'Достигнуто 2048.', canContinue: 'Можно продолжать.', bigMerge: 'Ход завершён.', highTile: 'Ход завершён.', restart: 'Новая игра', close: 'Закрыть игру', keyHelp: 'Стрелки или свайп · Escape закрывает это окно.', c4: 'Четыре в ряд с Capri', c4your: 'Твой ход: красный · Capri: жёлтый', c4help: 'Нажми на столбец, чтобы бросить фишку · Escape закрывает окно.' },
+  fr: { ttt: 'Morpion contre Capri', your: 'À toi : X · Capri : O', think: 'Capri réfléchit…', draw: 'Égalité. Nouvelle partie ?', youWin: 'Partie terminée : tu as gagné.', capriWin: 'Partie terminée : Capri a gagné.', blocked: 'Capri réfléchit…', threat: 'Capri réfléchit…', thinking: 'Capri réfléchit…', gameOver: 'Plus de coup possible. Nouvelle partie ?', won2048: '2048 atteint.', canContinue: 'Tu peux continuer.', bigMerge: 'Déplacement effectué.', highTile: 'Déplacement effectué.', restart: 'Nouvelle partie', close: 'Fermer le jeu', keyHelp: 'Flèches ou glissement · Échap ferme cette fenêtre.', c4: 'Puissance 4 contre Capri', c4your: 'À toi : rouge · Capri : jaune', c4help: 'Clique une colonne pour lâcher un jeton · Échap ferme cette fenêtre.',
+    rock: 'Pierre', paper: 'Feuille', scissors: 'Ciseaux',
+    rps: 'Pierre-feuille-ciseaux contre Capri',
+    rpsYour: 'Choisis Pierre, Feuille ou Ciseaux. Premier à 3 points.',
+    rpsScore: (you, capri, draws) => `Toi ${you} · Capri ${capri} · Égalités ${draws}`,
+    rpsWin: (mine, hers) => `${mine} bat ${hers} : tu marques un point.`,
+    rpsLoss: (mine, hers) => `${hers} bat ${mine} : Capri marque un point.`,
+    rpsDraw: (mine, hers) => `${mine} contre ${hers} : égalité, personne ne marque.`,
+    rpsMatchWin: 'Match terminé : tu as gagné !',
+    rpsMatchLoss: 'Match terminé : Capri gagne.',
+    rpsStreak: 'Trois points d’affilée !' },
+  en: { ttt: 'Tic-tac-toe vs Capri', your: 'Your turn: X · Capri: O', think: 'Capri is thinking…', draw: 'Draw. Start a new game?', youWin: 'Game over: you won.', capriWin: 'Game over: Capri won.', blocked: 'Capri is thinking…', threat: 'Capri is thinking…', thinking: 'Capri is thinking…', gameOver: 'No moves left. Start a new game?', won2048: '2048 reached.', canContinue: 'You can keep playing.', bigMerge: 'Move complete.', highTile: 'Move complete.', restart: 'New game', close: 'Close game', keyHelp: 'Arrow keys or swipe · Escape closes this window.', c4: 'Connect Four vs Capri', c4your: 'Your turn: red · Capri: yellow', c4help: 'Click a column to drop a token · Escape closes this window.',
+    rock: 'Rock', paper: 'Paper', scissors: 'Scissors',
+    rps: 'Rock paper scissors vs Capri',
+    rpsYour: 'Pick Rock, Paper or Scissors. First to 3 points.',
+    rpsScore: (you, capri, draws) => `You ${you} · Capri ${capri} · Draws ${draws}`,
+    rpsWin: (mine, hers) => `${mine} beats ${hers}: you take the point.`,
+    rpsLoss: (mine, hers) => `${hers} beats ${mine}: Capri takes the point.`,
+    rpsDraw: (mine, hers) => `${mine} against ${hers}: a draw, no point.`,
+    rpsMatchWin: 'Match over: you won!',
+    rpsMatchLoss: 'Match over: Capri wins.',
+    rpsStreak: 'Three points in a row!' },
+  ru: { ttt: 'Крестики-нолики с Capri', your: 'Твой ход: X · Capri: O', think: 'Capri думает…', draw: 'Ничья. Начать заново?', youWin: 'Игра окончена: ты победил.', capriWin: 'Игра окончена: победила Capri.', blocked: 'Capri думает…', threat: 'Capri думает…', thinking: 'Capri думает…', gameOver: 'Ходов больше нет. Начать заново?', won2048: 'Достигнуто 2048.', canContinue: 'Можно продолжать.', bigMerge: 'Ход завершён.', highTile: 'Ход завершён.', restart: 'Новая игра', close: 'Закрыть игру', keyHelp: 'Стрелки или свайп · Escape закрывает это окно.', c4: 'Четыре в ряд с Capri', c4your: 'Твой ход: красный · Capri: жёлтый', c4help: 'Нажми на столбец, чтобы бросить фишку · Escape закрывает окно.',
+    rock: 'Камень', paper: 'Бумага', scissors: 'Ножницы',
+    rps: 'Камень-ножницы-бумага с Capri',
+    rpsYour: 'Выбери камень, бумагу или ножницы. До трёх очков.',
+    rpsScore: (you, capri, draws) => `Ты ${you} · Capri ${capri} · Ничьи ${draws}`,
+    rpsWin: (mine, hers) => `${mine} бьёт ${hers}: очко тебе.`,
+    rpsLoss: (mine, hers) => `${hers} бьёт ${mine}: очко Capri.`,
+    rpsDraw: (mine, hers) => `${mine} против ${hers}: ничья, без очков.`,
+    rpsMatchWin: 'Матч окончен: ты победил!',
+    rpsMatchLoss: 'Матч окончен: победила Capri.',
+    rpsStreak: 'Три очка подряд!' },
 };
 const t = copy[lang];
 let state;
@@ -66,6 +96,28 @@ function draw() {
     }
     document.body.classList.toggle('is-thinking', thinking);
     if (!message.textContent) message.textContent = thinking ? pick('thinking') : state.over ? c4Line(state.over) : t.c4your;
+    return;
+  }
+  if (id === 'rock-paper-scissors') {
+    boardEl.className = 'rps';
+    const choices = document.createElement('div');
+    choices.className = 'rps-choices';
+    for (const move of RockPaperScissors.MOVES) {
+      const cell = document.createElement('button');
+      cell.type = 'button';
+      cell.className = `rps-move rps-${move}`;
+      cell.textContent = t[move];
+      cell.disabled = Boolean(state.over);
+      cell.setAttribute('aria-label', t[move]);
+      cell.addEventListener('click', () => playRockPaperScissors(move));
+      choices.append(cell);
+    }
+    const score = document.createElement('p');
+    score.className = 'rps-score';
+    score.textContent = t.rpsScore(state.score.user, state.score.capri, state.score.draws);
+    boardEl.append(choices, score);
+    document.body.classList.remove('is-thinking');
+    if (!message.textContent) message.textContent = state.over ? rpsMatchLine(state.over) : t.rpsYour;
     return;
   }
   boardEl.className = 'grid2048';
@@ -159,6 +211,30 @@ function playConnect4(columnIndex) {
   return 'ok';
 }
 
+const rpsRoundLine = ({ user, capri, outcome }) => outcome === 'user'
+  ? t.rpsWin(t[user], t[capri])
+  : outcome === 'capri' ? t.rpsLoss(t[user], t[capri]) : t.rpsDraw(t[user], t[capri]);
+const rpsMatchLine = (winner) => (winner === 'user' ? t.rpsMatchWin : t.rpsMatchLoss);
+
+// One click is one round: Capri answers immediately (there is nothing to think about), the
+// point is counted and only a match reaching three points ends the game.
+function playRockPaperScissors(move) {
+  if (gameClosing || id !== 'rock-paper-scissors' || state.over) return;
+  const round = RockPaperScissors.play(state, move);
+  if (!round.outcome) return;
+  state = round.state;
+  const line = rpsRoundLine(round.last);
+  if (state.over) {
+    report(state.over === 'user' ? 'user-win' : 'capri-win');
+    message.textContent = `${line} ${rpsMatchLine(state.over)}`;
+  } else {
+    report(round.outcome === 'user' ? 'round-win' : round.outcome === 'capri' ? 'round-loss' : 'round-draw');
+    if (round.outcome !== 'draw' && round.streak === RockPaperScissors.TARGET) report('streak');
+    message.textContent = line;
+  }
+  draw();
+}
+
 function play2048(direction) {
   if (id !== '2048' || ended2048) return;
   const before = state;
@@ -198,7 +274,10 @@ function restart() {
   ended2048 = false;
   winAnnounced = false;
   lastQuip = '';
-  state = id === 'tic-tac-toe' ? TicTacToe.fresh() : id === 'connect-four' ? ConnectFour.fresh() : Game2048.initial();
+  state = id === 'tic-tac-toe' ? TicTacToe.fresh()
+    : id === 'connect-four' ? ConnectFour.fresh()
+      : id === 'rock-paper-scissors' ? RockPaperScissors.fresh()
+        : Game2048.initial();
   message.textContent = '';
   draw();
 }
@@ -211,7 +290,7 @@ function closeGame() {
   window.gameWindow.close();
 }
 
-title.textContent = id === 'tic-tac-toe' ? t.ttt : id === 'connect-four' ? t.c4 : '2048';
+title.textContent = id === 'tic-tac-toe' ? t.ttt : id === 'connect-four' ? t.c4 : id === 'rock-paper-scissors' ? t.rps : '2048';
 document.documentElement.lang = lang;
 document.getElementById('restart').textContent = t.restart;
 document.getElementById('close').setAttribute('aria-label', t.close);

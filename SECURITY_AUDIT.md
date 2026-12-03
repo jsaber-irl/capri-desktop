@@ -78,8 +78,11 @@ See [docs/UPDATES.md](docs/UPDATES.md) for the secret setup and release procedur
 
 The single confirmed click path is now also bounded by `src/main/action-guard.js`. The guard owns
 three decisions that the renderer cannot override: the profile (`locked`, `cautious`, `normal`,
-`autonomous`, `unlimited`), the hourly limit on executed clicks (0, 20, 60, 200 or none) and the
-user's global stop. One narrower limit sits beside them: `actionExclusions` names screen rectangles
+`autonomous`, `unlimited`), the hourly limit on executed clicks (0, 20, 60, 200 or none), the
+maximum duration of one allowed stretch (`actionMaxMinutes`, 60 minutes by default, 0 for none) and
+the user's global stop. A stretch starts when Capri starts, on **Reprendre les actions** and on any
+deliberate profile change; the guard never restarts it by itself, so a forgotten session cannot run
+indefinitely. One narrower limit sits beside them: `actionExclusions` names screen rectangles
 (in display coordinates) where a click is refused with `excluded` before a plan is shown. The tray's
 **Définir une zone d’exclusion…** overlay draws one (drag, Escape cancels, 16 px minimum), saves it
 through `actionExclusions`, and the guard applies it without a restart. `computer-control.js` calls
@@ -111,8 +114,9 @@ main frame may ask for the export, and a cancelled or untrusted request writes n
 
 Typing goes through the same gate, once typing is enabled: `hands:type` and `hands:prepare` return
 `off` before calling `authorize()` when the feature is disabled, then refuse with the rule that
-applies. `refusalMessage()` maps `stopped`, `locked` and `rate-limited` to three distinct
-sentences, so a locked profile is not reported as a global stop. The refusal is recorded with the
+applies. `refusalMessage()` now reads `src/main/refusals.js`, one table of refusal sentences in French,
+English and Russian, so a locked profile is not reported as a global stop and the click gate, the
+typing path, window possession and the PC adapters word the same rule the same way. The refusal is recorded with the
 target window name only; the text, the chat and the message never reach the journal, and
 `hands:send` keeps its separate confirmation.
 
@@ -144,7 +148,8 @@ Electron, but no physical click was performed.
 Local game enhancements keep game state within Capri's game service or dedicated renderer. Chess
 history snapshots and SAN are produced locally; the renderer can select a historical snapshot or
 flip its display without mutating the current position. Existing chess move IPC remains sender
-checked. Tic-tac-toe delays only its local opponent move, while 2048 win/loss detection is local.
+checked. Tic-tac-toe delays only its local opponent move, 2048 win/loss detection is local, and rock paper
+scissors scores each round locally against an injectable random source.
 Connect Four keeps its grid in that same dedicated renderer. A column asked in chat or during a call
 is accepted only from the trusted overlay, bounded to 1–7, delivered only to the open Connect Four
 window, and the renderer confirms whether it applied the move, so a full column or a finished game
@@ -243,5 +248,54 @@ stored in the private local mod manifest; the renderer receives only opaque IDs.
 `capri://music` resolver verifies the enabled mode, track-to-path mapping, file existence, and
 supported audio extension before serving a selected file. Legacy relative `.capri-mod` sources stay
 confined to the home folder with symlink checks. Direct HTTPS audio URLs remain user-imported
-metadata exposed to Chromium's media loader. Audio is not copied. Runtime audio decoding, HTTPS
-provider behavior, and file access across macOS, Windows, and Linux were not manually verified.
+metadata exposed to Chromium's media loader. Audio is not copied. Runtime audio decoding, HTTPS provider behavior, and file access across macOS, Windows, and Linux were not manually verified.
+
+## Refusal vocabulary, deletion receipts and player memory
+
+These parts were reviewed in the same source pass.
+
+**Shared refusals.** `src/main/refusals.js` is now the only place where a refusal rule becomes a
+sentence, in French, English and Russian. `action-guard.js` (`refusalMessage()`, `authorize()`),
+`computer-control.js` (`gateReason()`), `mover.js` (through `moverRefusal()`, which maps its short
+codes such as `nowin`, `off` and `denied`) and the `pc:do` path in `system.js` all read it, so the
+click gate, the typing path, window possession and the PC adapters cannot describe the same rule
+differently. `system.act()` answers an action with no adapter on this platform with
+`{ ok: false, code: 'unsupported-platform', message }` instead of a bare `false`; `chat.js` renders
+that message rather than a generic failure, and `system.supported()` drives the menu. A refused
+window grab now carries a `message` that the overlay speaks through `onCarryRefused`. Limits:
+`windows.js` keeps its own close-tab wording, and `unkeep.js`, `devices.js` and `setups.js` still
+build ad-hoc text; only the wording and one refusal code changed, not the guard's authorization.
+
+**Deletion receipts.** `privacy-tools.js` records each deletion in `purge-receipts.json` (mode 0600,
+atomic rename, at most 20 receipts): an id, an ISO date, an operation (`purge-all`,
+`clear-category`, `delete-entry`, `apply-retention`), a bounded scope string, per-category counts
+and up to 200 relative file names. Every field is normalised on read and write: control characters
+are stripped, text is cut to 120 characters, absolute paths and any entry containing `..` are
+dropped, and an unknown operation discards the whole record. No stored value, page text, key or
+absolute personal path can reach a receipt. The receipt is written after a purge on purpose, so it
+outlives the data it describes, and a failed write never blocks the deletion the user asked for.
+Export is sender-checked (the Data window's main frame only), honours a cancelled dialog, writes
+`{ tool: 'capri', kind: 'deletion-receipt', exportedAt, receipts }` with mode 0600 and refuses to
+overwrite an existing file. The renderer only receives the normalised objects, with paths relative
+to `userData`. Checked in Electron: one structured deletion produced one receipt, the export wrote
+a 0600 file that held no stored value, and a second export to the same name was refused.
+
+**Mini-player memory.** `music-player.js` remembers the last reader and playback position in
+`localStorage` under `capri.music.last` (version 1): a sanitised service name of at most 24
+characters, a catalog track id matching `[a-z0-9_-]{1,80}` and only for the local catalog, a finite
+position between 0 and 24 hours rounded to a tenth, and a timestamp. A record of another version or
+shape, a hand-edited value or another document's key is ignored and never prevents the card from
+opening; a full or disabled store makes writes fail silently. It is written at most every five
+seconds while playing and once when playback pauses, never on every `timeupdate`. It autoplays
+nothing, opens no window, and holds no title, address or path, so the offered resume is a
+convenience over a validated local record rather than an instruction from the page.
+
+**Rock paper scissors.** The new game is local like the others:
+`renderer/games/rock-paper-scissors.js` keeps the score and series inside its own renderer with an
+injectable random source, `game.js` only renders it and narrates rounds, and `games-window.js`
+opens a 540×520 window from the same allowlist. Rounds reach the overlay as the existing bounded
+reaction identifiers (`round-win`, `round-loss`, `round-draw`, `user-win`, `capri-win`); there is no
+new IPC channel, no remote call and no free-form dialogue. Checked in an Electron harness with the
+real preload and protocol: three rounds scored correctly, the match ended at three points, a new
+match cleared the score, every scoring round reached the overlay, nothing was clipped at 540×520
+and the window logged no console error. The installed app was not clicked through by hand.

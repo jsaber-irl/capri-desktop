@@ -12,11 +12,51 @@ const MAX_MARKDOWN_DEPTH = 20;
 const MEMORY_CATEGORIES = Object.freeze(['fact', 'preference', 'goal', 'note']);
 const RETENTION_CHOICES = new Set([0, 30, 90, 365, 730, 3650]);
 const DAY_MS = 86400000;
+// Deletion receipts: a short, bounded history of what was removed, where and
+// when. They record counts and relative file names, never a stored value.
+const MAX_RECEIPTS = 20;
+const MAX_RECEIPT_FILES = 200;
+const RECEIPT_TEXT = 120;
+const RECEIPT_OPERATIONS = Object.freeze(['purge-all', 'clear-category', 'delete-entry', 'apply-retention']);
 
 function safeName(value) {
   return String(value || 'note').replace(/[^\p{L}\p{N}._ -]/gu, '_').replace(/[. ]+$/g, '').slice(0, 100) || 'note';
 }
 function digest(value) { return crypto.createHash('sha256').update(String(value ?? '')).digest('hex').slice(0, 16); }
+
+function cleanReceiptText(value, max = RECEIPT_TEXT) {
+  // Control characters would break a one-line summary; the receipt is also read
+  // back from disk, so nothing here is trusted verbatim.
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+}
+
+// One deletion record: when, which operation, the category or relative path it
+// touched, how many entries per category, and relative file names only. A
+// hand-edited or older file cannot invent an operation, a date or a location.
+function normalizeReceipt(entry) {
+  if (!RECEIPT_OPERATIONS.includes(entry?.operation)) return null;
+  const at = Date.parse(entry?.at);
+  if (!Number.isFinite(at)) return null;
+  const counts = {};
+  const source = entry?.counts && typeof entry.counts === 'object' && !Array.isArray(entry.counts) ? entry.counts : {};
+  for (const [key, value] of Object.entries(source)) {
+    if (!/^[a-z-]{1,30}$/.test(key)) continue;
+    const count = Number(value);
+    if (Number.isFinite(count) && count > 0) counts[key] = Math.trunc(count);
+  }
+  return {
+    id: cleanReceiptText(entry?.id, 60) || `r-${at}`,
+    at: new Date(at).toISOString(),
+    operation: entry.operation,
+    scope: cleanReceiptText(entry?.scope, RECEIPT_TEXT),
+    counts,
+    files: (Array.isArray(entry?.files) ? entry.files : [])
+      .map((file) => cleanReceiptText(file, RECEIPT_TEXT))
+      .filter((file) => file && !path.isAbsolute(file) && !/(^|[\\/])\.\.([\\/]|$)/.test(file))
+      .slice(0, MAX_RECEIPT_FILES),
+    verified: entry?.verified === true,
+  };
+}
 
 function createPrivacyTools({ userData, structuredMemory, config, readMemory, writeMemory = () => {}, readBond, saveBond = () => {}, clearConversations, clearBond, onConversationsChanged = () => {}, onBondChanged = () => {}, fsx = fs }) {
   const policyDays = (value) => (RETENTION_CHOICES.has(Number(value)) ? Number(value) : 0);
@@ -44,6 +84,124 @@ function createPrivacyTools({ userData, structuredMemory, config, readMemory, wr
     conversations: path.join(userData, 'memory.json'),
     bond: path.join(userData, 'bond.json'),
     structured: path.join(userData, 'structured-memory.json'),
+  };
+  // ---- Deletion receipts --------------------------------------------------
+  // The receipt is written after a full purge on purpose: it must outlive the
+  // restart that purge triggers, so the user can still read and export it.
+  const receiptFile = path.join(userData, 'purge-receipts.json');
+  let receipts = null; // read once from disk, then kept in memory
+  let receiptSeq = 0;
+  const relativeName = (target) => {
+    const value = String(target || '');
+    if (!value) return '';
+    const relative = path.isAbsolute(value) ? path.relative(userData, value) : value;
+    const parts = relative.split(/[\\/]+/).filter((part) => part && part !== '.');
+    if (!parts.length || parts.includes('..')) return '';
+    return parts.join('/');
+  };
+  const readReceipts = () => {
+    if (receipts) return receipts;
+    try {
+      const value = JSON.parse(fsx.readFileSync(receiptFile, 'utf8'));
+      receipts = Array.isArray(value) ? value.map(normalizeReceipt).filter(Boolean) : [];
+    } catch {
+      receipts = [];
+    }
+    return receipts;
+  };
+  const persistReceipts = (list) => {
+    try {
+      fsx.mkdirSync(path.dirname(receiptFile), { recursive: true });
+      const tmp = `${receiptFile}.tmp`;
+      fsx.writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
+      fsx.renameSync(tmp, receiptFile);
+      return true;
+    } catch {
+      // A receipt is a record of a deletion that already happened: failing to
+      // write it must not fail the deletion or keep anything alive.
+      return false;
+    }
+  };
+  const recordReceipt = ({ operation, scope, counts = {}, files = [], verified = false }) => {
+    const at = new Date().toISOString();
+    receiptSeq += 1;
+    const entry = normalizeReceipt({
+      id: `r-${Date.parse(at)}-${receiptSeq}`,
+      at,
+      operation,
+      scope,
+      counts,
+      files: (Array.isArray(files) ? files : []).map(relativeName).filter(Boolean),
+      verified,
+    });
+    if (!entry) return null;
+    const all = readReceipts();
+    all.push(entry);
+    if (all.length > MAX_RECEIPTS) all.splice(0, all.length - MAX_RECEIPTS);
+    persistReceipts(all);
+    return entry;
+  };
+  const receiptList = ({ limit = MAX_RECEIPTS } = {}) => {
+    const count = Math.max(1, Math.min(MAX_RECEIPTS, Number(limit) || MAX_RECEIPTS));
+    return readReceipts().slice(-count).reverse();
+  };
+  const exportReceipts = ({ destination, id = '' } = {}) => {
+    const target = String(destination || '');
+    if (!target) return { ok: false, error: 'Aucun emplacement choisi.' };
+    const all = readReceipts();
+    const selected = id ? all.filter((entry) => entry.id === String(id)) : all;
+    if (!selected.length) return { ok: false, error: 'Aucun reçu de suppression à exporter.' };
+    const file = /\.json$/i.test(target) ? target : `${target}.json`;
+    const body = `${JSON.stringify({ tool: 'capri', kind: 'deletion-receipt', exportedAt: new Date().toISOString(), receipts: selected }, null, 2)}\n`;
+    try {
+      // A new copy only: an existing receipt is never replaced silently.
+      fsx.writeFileSync(file, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if (error?.code === 'EEXIST') return { ok: false, error: 'Ce fichier existe déjà. Choisissez un autre nom.' };
+      return { ok: false, error: error?.message || 'Le reçu n’a pas pu être écrit.' };
+    }
+    return { ok: true, file, count: selected.length, bytes: Buffer.byteLength(body) };
+  };
+  const categoryFile = (category) => ({
+    conversations: known.conversations,
+    'structured-memory': known.structured,
+    bond: known.bond,
+    reminders: known.config,
+    preferences: known.config,
+  }[String(category)] || '');
+  const countCategory = (category) => {
+    try {
+      if (category === 'conversations') {
+        const memory = readMemory() || {};
+        return (Array.isArray(memory.history) ? memory.history.length : 0) + (memory.claude ? 1 : 0);
+      }
+      if (category === 'structured-memory') return structuredMemory.list().length;
+      if (category === 'bond') {
+        const notes = (readBond() || {}).notes || {};
+        return Object.values(notes).reduce((sum, value) => sum + (Array.isArray(value) ? value.length : value ? 1 : 0), 0);
+      }
+      if (category === 'reminders') { const reminders = (config.load() || {}).reminders; return Array.isArray(reminders) ? reminders.length : 0; }
+      if (category === 'preferences') return Object.keys(config.load() || {}).length;
+    } catch {
+      // An unreadable store counts as nothing: a receipt never guesses.
+    }
+    return 0;
+  };
+  const snapshotCounts = () => {
+    const counts = {};
+    const add = (key, value) => { if (Number(value) > 0) counts[key] = Math.trunc(Number(value)); };
+    add('conversations', countCategory('conversations'));
+    try {
+      for (const entry of structuredMemory.list()) {
+        const key = MEMORY_CATEGORIES.includes(entry.category) ? entry.category : 'note';
+        counts[key] = (counts[key] || 0) + 1;
+      }
+    } catch {
+      // Nothing readable to count.
+    }
+    add('bond', countCategory('bond'));
+    add('reminders', countCategory('reminders'));
+    return counts;
   };
   const fileInfo = (file) => {
     try { const stat = fsx.statSync(file); return { path: file, exists: true, modifiedAt: stat.mtime.toISOString(), bytes: stat.size }; }
@@ -166,7 +324,7 @@ function createPrivacyTools({ userData, structuredMemory, config, readMemory, wr
     if (changed.length) errors.push(...changed.map((file) => ({ file, error: 'Le fichier a changé depuis sa sélection; il a été ignoré.' })));
     return { ok: errors.length === 0, imported, duplicates, skipped, errors, selected: files.length };
   };
-  const clearCategory = (category) => {
+  const clearCategoryNow = (category) => {
     if (category === 'conversations') {
       clearConversations();
       const ok = !(readMemory()?.history || []).length && !readMemory()?.claude;
@@ -195,12 +353,42 @@ function createPrivacyTools({ userData, structuredMemory, config, readMemory, wr
     }
     return { ok: false, category, verified: false, error: 'Catégorie inconnue.' };
   };
-  const deleteEntry = (category, id) => {
+  // Counted before the deletion so the receipt names what really disappeared, and
+  // written only for a verified deletion: a refused or unverified one leaves no
+  // record claiming it happened.
+  const clearCategory = (category) => {
+    const before = countCategory(category);
+    const result = clearCategoryNow(category);
+    if (result.ok) {
+      recordReceipt({
+        operation: 'clear-category',
+        scope: String(category),
+        counts: { [String(category)]: before },
+        files: [categoryFile(category)],
+        verified: result.verified === true,
+      });
+    }
+    return result;
+  };
+  const deleteEntryNow = (category, id) => {
     if(category==='structured-memory') { const result=structuredMemory.remove(String(id));return {...result,category,verified:result.ok&&!structuredMemory.list().some((entry)=>entry.id===String(id))}; }
     if(category==='conversations') { const memory=readMemory()||{};const [indexText,expected]=String(id).split(':');const index=Number(indexText);const current=memory.history?.[index];if(!Number.isInteger(index)||index<0||!current||digest(JSON.stringify(current))!==expected)return {ok:false,error:'Cette entrée a changé. Actualisez la liste avant de la supprimer.'};const history=memory.history.filter((_,i)=>i!==index);writeMemory({history});onConversationsChanged();const verified=(readMemory()?.history||[]).length===history.length;return {ok:verified,verified,category}; }
     if(category==='reminders') { const cfg=config.load();const reminders=(cfg.reminders||[]).filter((entry)=>entry.id!==String(id));if(reminders.length===(cfg.reminders||[]).length)return {ok:false,error:'Rappel introuvable.'};config.save({reminders});config.flush();const verified=!(config.load(true).reminders||[]).some((entry)=>entry.id===String(id));return {ok:verified,verified,category}; }
     if(category==='bond') { const current=readBond()||{};const [kind,indexText,expected]=String(id).split(':');const index=Number(indexText);const list=current.notes?.[kind];if(Array.isArray(list)){if(!Number.isInteger(index)||!list[index]||digest(list[index])!==expected)return {ok:false,error:'Cette entrée a changé. Actualisez la liste avant de la supprimer.'};const notes={...current.notes,[kind]:list.filter((_,i)=>i!==index)};saveBond({...current,notes});onBondChanged();const check=readBond();const verified=!check?.notes?.[kind]?.includes(list[index]);return {ok:verified,verified,category};}if(typeof list==='string'&&index===0&&digest(list)===expected){const notes={...current.notes,[kind]:''};saveBond({...current,notes});onBondChanged();const verified=readBond()?.notes?.[kind]==='';return {ok:verified,verified,category};}return {ok:false,error:'Entrée introuvable.'}; }
     return {ok:false,error:'Suppression individuelle indisponible pour cette catégorie.'};
+  };
+  const deleteEntry = (category, id) => {
+    const result = deleteEntryNow(category, id);
+    if (result.ok) {
+      recordReceipt({
+        operation: 'delete-entry',
+        scope: String(category),
+        counts: { [String(category)]: 1 },
+        files: [categoryFile(category)],
+        verified: result.verified === true,
+      });
+    }
+    return result;
   };
   // What the current policy would remove now, without touching a single entry.
   // `category` empty previews the global policy; a category previews that
@@ -253,6 +441,10 @@ function createPrivacyTools({ userData, structuredMemory, config, readMemory, wr
       const created = Date.parse(entry.createdAt);
       return days > 0 && Number.isFinite(created) && created + days * DAY_MS < Date.now();
     });
+    // A policy that expires nothing is not a deletion and leaves no receipt.
+    if (expired > 0) {
+      recordReceipt({ operation: 'apply-retention', scope: 'structured-memory', counts: byCategory, files: [known.structured], verified });
+    }
     return { ok: true, expired, byCategory, policyDays: policyDays(cfg.memoryRetentionDays), byCategoryDays: { ...overrides(cfg) }, verified };
   };
   const setRetention = (days, category = '') => {
@@ -275,6 +467,9 @@ function createPrivacyTools({ userData, structuredMemory, config, readMemory, wr
   };
   const purgeAll = () => {
     const errors = [];
+    // Counted before anything is removed: after the purge there is nothing left
+    // to describe.
+    const counts = snapshotCounts();
     try { clearConversations(); } catch (error) { errors.push({ path: known.conversations, error: error.message }); }
     try { clearBond(); } catch (error) { errors.push({ path: known.bond, error: error.message }); }
     try { structuredMemory.clear(); } catch (error) { errors.push({ path: known.structured, error: error.message }); }
@@ -287,10 +482,23 @@ function createPrivacyTools({ userData, structuredMemory, config, readMemory, wr
     }
     let remaining;
     try { remaining = fsx.readdirSync(userData); } catch (error) { remaining = ['<lecture impossible>'];errors.push({path:userData,error:error.message}); }
-    return { ok: remaining.length === 0 && errors.length === 0, verified: remaining.length === 0, location: userData, removed, remaining, errors,
-      limitations: ['Les sauvegardes du système d’exploitation, les volumes synchronisés externes et les données placées hors du dossier userData ne sont pas inspectés.'] };
+    const verified = remaining.length === 0 && errors.length === 0;
+    // Written after the check, so `remaining` is the truth about the user data and
+    // the receipt outlives the restart the purge triggers.
+    const receipt = recordReceipt({
+      operation: 'purge-all',
+      scope: '.',
+      counts,
+      files: removed.filter((name) => name !== path.basename(receiptFile)),
+      verified,
+    });
+    return { ok: verified, verified, location: userData, removed, remaining, errors,
+      receipt: receipt ? { id: receipt.id, at: receipt.at, file: path.basename(receiptFile) } : null,
+      limitations: ['Les sauvegardes du système d’exploitation, les volumes synchronisés externes et les données placées hors du dossier userData ne sont pas inspectés.',
+        `Le reçu de purge ne contient ni texte ni secret, seulement des comptes et des noms de fichiers ; il est conservé dans ${path.basename(receiptFile)} pour être exporté après le redémarrage.`] };
   };
-  return { inventory, previewMarkdown, exportToFolder, importMarkdown, clearCategory, deleteEntry, previewRetention, applyRetention, setRetention, purgeAll, MEMORY_CATEGORIES: [...MEMORY_CATEGORIES] };
+  return { inventory, previewMarkdown, exportToFolder, importMarkdown, clearCategory, deleteEntry, previewRetention, applyRetention, setRetention, purgeAll,
+    receipts: receiptList, exportReceipt: exportReceipts, MEMORY_CATEGORIES: [...MEMORY_CATEGORIES] };
 }
 
 function retentionLabel(days) { return Number(days) > 0 ? `Suppression automatique après ${days} jour(s) pour les entrées datées; données sans date conservées jusqu’à suppression manuelle.` : 'Conservées jusqu’à suppression manuelle.'; }

@@ -269,6 +269,12 @@ async function boot() {
       'connect-four:user-win': { face: 'happy', fr: 'Quatre jetons alignés ! Bien joué, tu m’as battue.', en: 'Four in a row! Well played, you beat me.', ru: 'Четыре в ряд! Молодец, ты победил.' },
       'connect-four:capri-win': { face: 'giggle', fr: 'Quatre jetons d’affilée ! Hihi, cette manche est pour moi.', en: 'Four in a row! Hehe, this round is mine.', ru: 'Четыре в ряд! Хи-хи, этот раунд мой.' },
       'connect-four:draw': { face: 'curious', fr: 'Grille pleine, aucune ligne complète : égalité !', en: 'Full grid, no complete line: a draw!', ru: 'Поле заполнено, линии нет: ничья!' },
+      'rock-paper-scissors:round-win': { face: 'smug', fr: 'Ha ! Ce point est pour moi… enfin, presque.', en: 'Ha! That point is mine… almost.', ru: 'Ха! Это очко моё… почти.' },
+      'rock-paper-scissors:round-loss': { face: 'curious', fr: 'Bien joué, ce point est à toi.', en: 'Well played, that point is yours.', ru: 'Молодец, очко твоё.' },
+      'rock-paper-scissors:round-draw': { face: 'curious', fr: 'Même choix ! On recommence.', en: 'Same choice! Again.', ru: 'Одинаково! Ещё раз.' },
+      'rock-paper-scissors:streak': { face: 'giggle', fr: 'Trois points d’affilée, tu es en feu !', en: 'Three points in a row, you’re on fire!', ru: 'Три очка подряд, ты в ударе!' },
+      'rock-paper-scissors:user-win': { face: 'happy', fr: 'Tu gagnes le match ! Je veux ma revanche.', en: 'You win the match! I want a rematch.', ru: 'Ты выиграл матч! Хочу реванш.' },
+      'rock-paper-scissors:capri-win': { face: 'giggle', fr: 'Match gagné ! Hihi, je suis imbattable à ce jeu.', en: 'Match won! Hehe, I’m unbeatable at this one.', ru: 'Матч за мной! Хи-хи, в этой игре мне нет равных.' },
       '2048:win': { face: 'happy', fr: 'Incroyable, tu as atteint 2048 !', en: 'Amazing, you reached 2048!', ru: 'Невероятно, ты достиг 2048!' },
       '2048:game-over': { face: 'shy', fr: 'La grille est bloquée… belle tentative !', en: 'No moves left… nice try!', ru: 'Ходов больше нет… хорошая попытка!' },
       '2048:big-merge': { face: 'happy', fr: 'Oh ! Quelle belle combinaison !', en: 'Whoa! What a great combo!', ru: 'Ого! Какая отличная комбинация!' },
@@ -580,6 +586,12 @@ async function boot() {
   capri.onPossessed = (kind) => {
     const lines = life.t.possessed?.[kind];
     if (lines && Math.random() < 0.55 && life.free()) life.say(pick(lines), { face: 'smug', hold: 4200 });
+  };
+  // A window she could not take says why (no adapter on this system, actions stopped, gone): the
+  // sentence comes from the shared refusal vocabulary, already in the user's language.
+  capri.onCarryRefused = (grab) => {
+    if (!grab || typeof grab.message !== 'string' || !grab.message) return;
+    panel.say({ kind: 'info', face: 'aside', line: grab.message.slice(0, 200), hold: 4400 });
   };
 
   // Her senses and her hands, all off until you turn them on (each in her menu).

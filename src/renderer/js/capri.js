@@ -1882,6 +1882,8 @@ export class Capri {
   async carry(id, win, move, onShift) {
     const grab = await this.mover.grab(id).catch(() => null);
     if (!grab?.ok) {
+      // The host said why (no adapter, stopped, gone…): she says it instead of nothing at all.
+      this.onCarryRefused?.(grab || {});
       await sleep(1600); // nothing to move: she just has it for a while
       return false;
     }

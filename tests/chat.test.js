@@ -375,6 +375,53 @@ test('connect four requests open the local grid instead of being read as chess',
   assert.deepEqual(chat.asked('Сыграем в четыре в ряд ?'), { kind: 'connect4' });
 });
 
+test('rock paper scissors requests open the local game instead of being read as chess', async () => {
+  const { Chat } = await load('chat.js');
+  const chat = Object.assign(Object.create(Chat.prototype), { hands: null, askedToClose: () => null, mediaAsked: Chat.prototype.mediaAsked, life: { media: { playing: false } } });
+  assert.deepEqual(chat.asked('Capri, jouons à pierre-feuille-ciseaux.'), { kind: 'rockPaperScissors' });
+  assert.deepEqual(chat.asked('Let’s play rock paper scissors.'), { kind: 'rockPaperScissors' });
+  assert.deepEqual(chat.asked('Сыграем в камень-ножницы-бумага ?'), { kind: 'rockPaperScissors' });
+  assert.deepEqual(chat.asked('On fait un chifoumi ?'), { kind: 'rockPaperScissors' });
+});
+
+test('the rock paper scissors handler opens the game window and reports a refusal', async () => {
+  const { Chat } = await load('chat.js');
+  const run = (asked, host) => Chat.prototype.doNow.call({ t: {}, brain: { lang: 'fr', custom: {} }, host }, asked);
+  const opened = [];
+  const result = await run({ kind: 'rockPaperScissors' }, { openLocalGame: async (id) => { opened.push(id); return { ok: true }; } });
+  assert.deepEqual(opened, ['rock-paper-scissors']);
+  assert.match(result.line, /premier à trois points/i);
+  assert.equal(result.face, 'smug');
+  const failed = await run({ kind: 'rockPaperScissors' }, { openLocalGame: async () => ({ ok: false, error: 'Jeu inconnu.' }) });
+  assert.deepEqual(failed, { line: 'Jeu inconnu.', face: 'aside' });
+});
+
+test('a PC action with no adapter answers with its refusal instead of a success line', async () => {
+  const { Chat } = await load('chat.js');
+  const run = (asked, host) => Chat.prototype.doNow.call({ t: {}, brain: { lang: 'fr', custom: {} }, host }, asked);
+  const message = 'Cette action n’a pas d’adaptateur sur ce système : rien n’a été fait.';
+  const host = { pcDo: async () => ({ ok: false, code: 'unsupported-platform', message }) };
+  for (const asked of [
+    { kind: 'pc', what: 'tidy' },
+    { kind: 'pc', what: 'theme', dark: true },
+    { kind: 'pc', what: 'settings', page: 'wifi' },
+    { kind: 'pc', what: 'snip' },
+    { kind: 'pc', what: 'tidy', back: true },
+    { kind: 'pc', what: 'power', power: 'cancel' },
+    { kind: 'pc', what: 'arrange', places: [{ name: 'Chrome', side: 'left' }] },
+  ]) {
+    assert.deepEqual(await run(asked, host), { line: message, face: 'aside' }, JSON.stringify(asked));
+  }
+  // the shorter arrange answer carries the same words
+  assert.deepEqual(
+    await run({ kind: 'pc', what: 'arrange', places: [{ name: 'Chrome', side: 'left' }] }, { pcDo: async () => ({ found: false, code: 'unsupported-platform', message }) }),
+    { line: message, face: 'aside' },
+  );
+  // a real success is still read as a success
+  const worked = await run({ kind: 'pc', what: 'tidy' }, { pcDo: async () => true });
+  assert.equal(worked.face, 'smug');
+});
+
 test('a column named in chat, or a bare number during a call, is read as a connect four move', async () => {
   const { Chat } = await load('chat.js');
   const speech = { callMode: false };

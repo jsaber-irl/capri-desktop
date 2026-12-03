@@ -99,5 +99,129 @@ test('inventory reports the calculated expiry of a dated structured memory', (t)
 
 test('full purge removes and verifies all contents within the user data directory', (t)=>{
   const f=fixture(t);fs.mkdirSync(path.join(f.dir,'sounds'),{recursive:true});fs.writeFileSync(path.join(f.dir,'sounds','mine.mp3'),'x');
-  const result=f.tools.purgeAll();assert.ok(result.ok);assert.ok(result.verified);assert.deepEqual(fs.readdirSync(f.dir),[]);assert.ok(result.limitations.length);
+  const result=f.tools.purgeAll();assert.ok(result.ok);assert.ok(result.verified);
+  // Only the receipt of that purge survives, and it holds no contents.
+  assert.deepEqual(fs.readdirSync(f.dir),['purge-receipts.json']);assert.ok(result.limitations.length);
+});
+
+test('a category deletion leaves a receipt with counts and relative paths, never contents', (t)=>{
+  const f=fixture(t);
+  const result=f.tools.clearCategory('structured-memory');
+  assert.ok(result.ok);
+  const [receipt]=f.tools.receipts();
+  assert.deepEqual(Object.keys(receipt).sort(),['at','counts','files','id','operation','scope','verified']);
+  assert.equal(receipt.operation,'clear-category');
+  assert.equal(receipt.scope,'structured-memory');
+  assert.deepEqual(receipt.counts,{'structured-memory':1});
+  assert.deepEqual(receipt.files,['structured-memory.json']);
+  assert.equal(receipt.verified,true);
+  assert.ok(Date.parse(receipt.at)>0);
+  const body=JSON.stringify(receipt);
+  assert.equal(body.includes(f.dir),false,'no absolute user path');
+  assert.equal(body.includes('User fact'),false,'no stored text');
+});
+
+test('an entry deletion is receipted once, and a refused deletion is not recorded', (t)=>{
+  const f=fixture(t);
+  const id=f.tools.inventory().find((row)=>row.id==='conversations').entries[0].id;
+  assert.ok(f.tools.deleteEntry('conversations',id).ok);
+  const [receipt]=f.tools.receipts();
+  assert.equal(f.tools.receipts().length,1);
+  assert.equal(receipt.operation,'delete-entry');
+  assert.equal(receipt.scope,'conversations');
+  assert.deepEqual(receipt.counts,{conversations:1});
+  assert.deepEqual(receipt.files,['memory.json']);
+  // A stale reference is refused; no receipt may claim that deletion happened.
+  f.getMemory().history[0].content='changed after the list was rendered';
+  assert.equal(f.tools.deleteEntry('conversations',id).ok,false);
+  assert.equal(f.tools.receipts().length,1);
+});
+
+test('applying a retention policy receipts the entries it really expired, per category', (t)=>{
+  const f=fixture(t);const storeFile=path.join(f.dir,'structured-memory.json');const entries=JSON.parse(fs.readFileSync(storeFile,'utf8'));
+  entries.entries.push({id:'old-fact',category:'fact',content:'old fact',createdAt:new Date(Date.now()-400*86400000).toISOString()});
+  fs.writeFileSync(storeFile,JSON.stringify(entries));
+  assert.equal(f.tools.setRetention(365,'fact').expired,1);
+  const [receipt]=f.tools.receipts();
+  assert.equal(receipt.operation,'apply-retention');
+  assert.equal(receipt.scope,'structured-memory');
+  assert.deepEqual(receipt.counts,{fact:1});
+  assert.deepEqual(receipt.files,['structured-memory.json']);
+  assert.equal(JSON.stringify(receipt).includes('old fact'),false,'no memory text in the receipt');
+  // A policy that expires nothing is not a deletion and leaves no new receipt.
+  f.tools.setRetention(30);
+  assert.equal(f.tools.receipts().length,1);
+});
+
+test('the receipt history keeps the last twenty deletions, newest first, on disk too', (t)=>{
+  const f=fixture(t);
+  for(let i=0;i<25;i++) f.tools.clearCategory('reminders');
+  const receipts=f.tools.receipts();
+  assert.equal(receipts.length,20);
+  const sequences=receipts.map((entry)=>Number(entry.id.split('-').at(-1)));
+  assert.deepEqual(sequences,[...sequences].sort((a,b)=>b-a));
+  assert.equal(sequences[0],25);
+  assert.equal(sequences.at(-1),6);
+  const stored=JSON.parse(fs.readFileSync(path.join(f.dir,'purge-receipts.json'),'utf8'));
+  assert.equal(stored.length,20);
+  assert.equal(fs.statSync(path.join(f.dir,'purge-receipts.json')).mode&0o777,0o600);
+});
+
+test('a complete purge receipts itself and keeps the earlier receipts readable', (t)=>{
+  const f=fixture(t);
+  fs.mkdirSync(path.join(f.dir,'sounds'),{recursive:true});
+  fs.writeFileSync(path.join(f.dir,'sounds','mine.mp3'),'x');
+  f.tools.clearCategory('reminders');
+  const result=f.tools.purgeAll();
+  assert.ok(result.ok);assert.ok(result.verified);
+  assert.deepEqual(fs.readdirSync(f.dir),['purge-receipts.json']);
+  assert.equal(result.receipt.file,'purge-receipts.json');
+  assert.match(result.limitations.join(' '),/reçu de purge/i);
+  const receipts=f.tools.receipts();
+  assert.equal(receipts.length,2);
+  const [receipt,older]=receipts;
+  assert.equal(receipt.operation,'purge-all');
+  assert.equal(older.operation,'clear-category');
+  assert.equal(receipt.scope,'.');
+  assert.ok(receipt.files.includes('sounds'));
+  assert.equal(receipt.files.includes('purge-receipts.json'),false,'the receipt never lists itself');
+  assert.ok(receipt.files.every((file)=>!path.isAbsolute(file)&&!file.startsWith('..')));
+  assert.equal(receipt.counts.conversations,3);
+  assert.equal(receipt.counts.fact,1);
+  assert.equal(receipt.counts.bond,2);
+  const body=JSON.stringify(receipt);
+  for(const secret of ['hello','private session','User fact','likes cats','never export',f.dir]) assert.equal(body.includes(secret),false,`receipt must not contain ${secret}`);
+});
+
+test('a corrupt receipt file is ignored instead of blocking a deletion', (t)=>{
+  const f=fixture(t);
+  fs.writeFileSync(path.join(f.dir,'purge-receipts.json'),'{not json');
+  assert.ok(f.tools.clearCategory('reminders').ok);
+  const [receipt]=f.tools.receipts();
+  assert.equal(receipt.operation,'clear-category');
+  assert.equal(receipt.scope,'reminders');
+});
+
+test('the receipt export writes a JSON copy once, in 0600, and refuses to overwrite', (t)=>{
+  const f=fixture(t);
+  f.tools.clearCategory('conversations');
+  const target=path.join(f.dir,'receipt-export.json');
+  const exported=f.tools.exportReceipt({destination:target});
+  assert.equal(exported.ok,true);
+  assert.equal(exported.count,1);
+  assert.equal(fs.statSync(target).mode&0o777,0o600);
+  const body=JSON.parse(fs.readFileSync(target,'utf8'));
+  assert.equal(body.kind,'deletion-receipt');
+  assert.equal(body.receipts.length,1);
+  assert.equal(body.receipts[0].operation,'clear-category');
+  assert.equal(JSON.stringify(body).includes('hello'),false,'an exported receipt never carries conversation text');
+  const again=f.tools.exportReceipt({destination:target});
+  assert.equal(again.ok,false);
+  assert.match(again.error,/existe déjà/);
+  assert.equal(f.tools.exportReceipt({}).ok,false);
+  const named=f.tools.exportReceipt({destination:path.join(f.dir,'one'),id:body.receipts[0].id});
+  assert.equal(named.ok,true);
+  assert.ok(named.file.endsWith('.json'));
+  const one=JSON.parse(fs.readFileSync(named.file,'utf8'));
+  assert.equal(one.receipts.length,1);
 });

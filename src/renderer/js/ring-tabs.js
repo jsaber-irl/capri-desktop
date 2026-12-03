@@ -1766,6 +1766,7 @@ const more = {
       button(c.lang === 'en' ? 'Chess' : c.lang === 'ru' ? 'Шахматы' : 'Échecs', () => { c.hide(); c.host.chessStart?.(); }),
       button(c.lang === 'en' ? 'Tic-tac-toe' : c.lang === 'ru' ? 'Крестики-нолики' : 'Morpion', () => { c.hide(); c.host.openLocalGame?.('tic-tac-toe'); }),
       button(c.lang === 'en' ? 'Connect Four' : c.lang === 'ru' ? 'Четыре в ряд' : 'Puissance 4', () => { c.hide(); c.host.openLocalGame?.('connect-four'); }),
+      button(c.lang === 'en' ? 'Rock paper scissors' : c.lang === 'ru' ? 'Камень-ножницы-бумага' : 'Pierre-feuille-ciseaux', () => { c.hide(); c.host.openLocalGame?.('rock-paper-scissors'); }),
       button('2048', () => { c.hide(); c.host.openLocalGame?.('2048'); }),
     ));
     root.append(heading(c.lang === 'en' ? 'Tools' : c.lang === 'ru' ? 'Инструменты' : 'Outils'));

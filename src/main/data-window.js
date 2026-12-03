@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('node:path');
+
 function createDataWindow({ BrowserWindow, ipcMain, dialog, preload, protocolUrl = 'capri://app/src/renderer/data.html', tools, app }) {
   let win = null;
   let selectedVault = null;
@@ -60,6 +62,28 @@ function createDataWindow({ BrowserWindow, ipcMain, dialog, preload, protocolUrl
     const result = tools.purgeAll();
     if (result.ok && result.verified) setTimeout(() => { app.relaunch(); app.exit(0); }, 500);
     return result;
+  });
+  // Deletion receipts: a short local history of what was removed, where and when,
+  // never the stored values. Reading and exporting are the only operations.
+  ipcMain.handle('data-tools:receipts', (event, request = {}) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    if (typeof tools.receipts !== 'function') return { ok: false, error: 'Les reçus ne sont pas disponibles.' };
+    const limit = Math.max(1, Math.min(20, Number(request?.limit) || 5));
+    return { ok: true, receipts: tools.receipts({ limit }) };
+  });
+  ipcMain.handle('data-tools:export-receipt', async (event, request = {}) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    if (typeof tools.exportReceipt !== 'function') return { ok: false, error: 'Les reçus ne sont pas disponibles.' };
+    const id = String(request?.id || '').slice(0, 60);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const result = await dialog.showSaveDialog(win, {
+      title: 'Exporter le reçu des suppressions',
+      defaultPath: path.join(app.getPath('documents'), `Capri-recu-suppressions-${stamp}.json`),
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['createDirectory', 'showOverwriteConfirmation'],
+    });
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+    return tools.exportReceipt({ destination: result.filePath, id });
   });
   return { show, close: () => win?.close(), isOpen: () => Boolean(win && !win.isDestroyed()) };
 }

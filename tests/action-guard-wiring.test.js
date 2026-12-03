@@ -72,7 +72,7 @@ test('a stopped guard refuses a proposal before any screen capture or provider c
   const result = await handlers.get('computer-control:propose-click')(event, 'le bouton Enregistrer');
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'stopped');
-  assert.match(result.error, /reprenez les actions/i);
+  assert.match(result.error, /reprenez-les depuis le menu actions/i);
   assert.equal(shots.length, 0, 'a refused action never captures the screen');
   assert.equal(guard.entries()[0].outcome, 'refused');
 });
@@ -88,7 +88,7 @@ test('a click located in an excluded zone is refused without a confirmation wind
   const result = await handlers.get('computer-control:propose-click')(event, 'le bouton Enregistrer');
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'excluded');
-  assert.match(result.error, /zone d’écran exclue/i);
+  assert.match(result.error, /zone exclue/i);
   assert.equal(clicked.length, 0);
   assert.equal(FakeWindow.instances.some((w) => w.options.title === 'Capri // Autorisation requise'), false);
   const [entry] = guard.entries();

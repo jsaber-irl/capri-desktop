@@ -96,9 +96,77 @@ async function refresh() {
   }
   structuredPolicy = result.categories.find((item)=>item.id==='structured-memory') || null;
   syncRetention();
+  refreshReceipts();
 }
 document.getElementById('purge').addEventListener('click',async()=>{
   if(!confirm('Purger tout le contenu local de Capri, y compris ses préférences, rappels, sons et composants téléchargés ? Capri redémarrera ensuite.'))return;
   const result=await api.purgeAll();say(result.ok&&result.verified?`Dossier local vidé et vérifié. Éléments supprimés : ${result.removed.join(', ')||'aucun'}. Limites : ${result.limitations.join(' ')} Capri redémarre…`:`Purge incomplète. Restants : ${result.remaining?.join(', ')||'inconnus'} · Erreurs : ${JSON.stringify(result.errors||[])}`);
+  // The receipt outlives the restart: show it now, the export button stays usable.
+  refreshReceipts();
 });
+// A readable record of deletions: date, operation, scope, counts and the touched
+// file names. Never the stored values, so the copy is safe to share.
+const receiptCopy = {
+  fr: {
+    none: 'Aucune suppression enregistrée pour le moment.',
+    summary: (when, operation, scope, counts, files) => `Dernière suppression : ${when} · ${operation} · ${scope}${counts ? ` · ${counts}` : ''}${files ? ` · ${files}` : ''}.`,
+    operation: { 'purge-all': 'purge complète', 'clear-category': 'catégorie effacée', 'delete-entry': 'entrée supprimée', 'apply-retention': 'politique de conservation appliquée' },
+    count: (value, key) => `${value} × ${key}`,
+    files: (count) => `${count} fichier(s)`,
+    scopeAll: 'dossier local',
+    exportLabel: 'Exporter le reçu…',
+    exported: (file) => `Reçu exporté vers ${file}. Aucun contenu n’y figure.`,
+    canceled: 'Export du reçu annulé.',
+    missing: 'Aucun reçu à exporter pour le moment.',
+  },
+  en: {
+    none: 'No deletion recorded yet.',
+    summary: (when, operation, scope, counts, files) => `Last deletion: ${when} · ${operation} · ${scope}${counts ? ` · ${counts}` : ''}${files ? ` · ${files}` : ''}.`,
+    operation: { 'purge-all': 'full purge', 'clear-category': 'category cleared', 'delete-entry': 'entry deleted', 'apply-retention': 'retention policy applied' },
+    count: (value, key) => `${value} × ${key}`,
+    files: (count) => `${count} file(s)`,
+    scopeAll: 'local folder',
+    exportLabel: 'Export the receipt…',
+    exported: (file) => `Receipt exported to ${file}. It holds no stored content.`,
+    canceled: 'Receipt export canceled.',
+    missing: 'No receipt to export yet.',
+  },
+  ru: {
+    none: 'Удаления пока не записаны.',
+    summary: (when, operation, scope, counts, files) => `Последнее удаление: ${when} · ${operation} · ${scope}${counts ? ` · ${counts}` : ''}${files ? ` · ${files}` : ''}.`,
+    operation: { 'purge-all': 'полная очистка', 'clear-category': 'категория очищена', 'delete-entry': 'запись удалена', 'apply-retention': 'политика хранения применена' },
+    count: (value, key) => `${value} × ${key}`,
+    files: (count) => `${count} файл(ов)`,
+    scopeAll: 'локальная папка',
+    exportLabel: 'Экспорт квитанции…',
+    exported: (file) => `Квитанция сохранена в ${file}. Содержимого в ней нет.`,
+    canceled: 'Экспорт квитанции отменён.',
+    missing: 'Пока нет квитанции для экспорта.',
+  },
+};
+const receiptText = receiptCopy[['fr', 'en', 'ru'].includes(document.documentElement.lang) ? document.documentElement.lang : 'fr'];
+const receiptSummary = document.getElementById('receipt-summary');
+const exportReceiptButton = document.getElementById('export-receipt');
+let lastReceipt = null;
+function describeReceipt(receipt) {
+  const when = new Date(receipt.at).toLocaleString();
+  const counts = Object.entries(receipt.counts || {}).map(([key, value]) => receiptText.count(value, key)).join(', ');
+  const files = Array.isArray(receipt.files) && receipt.files.length ? receiptText.files(receipt.files.length) : '';
+  const scope = receipt.scope === '.' ? receiptText.scopeAll : receipt.scope;
+  return receiptText.summary(when, receiptText.operation[receipt.operation] || receipt.operation, scope, counts, files);
+}
+async function refreshReceipts() {
+  const result = await api.receipts(5);
+  if (!result.ok) { receiptSummary.textContent = result.error || ''; exportReceiptButton.disabled = true; return; }
+  [lastReceipt] = Array.isArray(result.receipts) ? result.receipts : [];
+  exportReceiptButton.disabled = !lastReceipt;
+  receiptSummary.textContent = lastReceipt ? describeReceipt(lastReceipt) : receiptText.none;
+}
+exportReceiptButton.textContent = receiptText.exportLabel;
+exportReceiptButton.addEventListener('click', async () => {
+  if (!lastReceipt) return say(receiptText.missing);
+  const result = await api.exportReceipt(lastReceipt.id);
+  say(result.ok ? receiptText.exported(result.file) : result.canceled ? receiptText.canceled : result.error);
+});
+refreshReceipts().catch(() => {});
 refresh();
