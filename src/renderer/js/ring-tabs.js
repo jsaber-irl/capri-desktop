@@ -844,9 +844,15 @@ const character = {
     root.append(toggle(k.musicAware, cfg.musicAware !== false, (v) => c.set({ musicAware: v }), { disabled: !win }));
     root.append(toggle(k.dj, cfg.dj !== false, (v) => c.set({ dj: v }), { disabled: !win || cfg.musicAware === false }));
     root.append(toggle(k.learn, cfg.learn !== false, (v) => c.set({ learn: v })));
+    // The two switches her tray menu's Character page also shows: same config keys, so checking one
+    // here checks it there, and the other way round (Main sends every change to both).
+    root.append(toggle(k.pcReact, cfg.pcReact !== false, (v) => c.set({ pcReact: v })));
+    root.append(toggle(k.breaks, cfg.breaks !== false, (v) => c.set({ breaks: v })));
     root.append(heading(''));
     root.append(toggle(k.wander, cfg.wander === true, (v) => c.set({ wander: v })));
     root.append(toggle(k.possess, cfg.possess === true, (v) => c.set({ possess: v })));
+    // The tray menu applies the same two rules, so a switch this system cannot offer is off and
+    // disabled in both menus, never a checked box that does nothing.
     root.append(toggle(k.possessMove, cfg.possess === true && cfg.possessMove !== false, (v) => c.set({ possessMove: v }), { disabled: cfg.possess !== true || !win }));
     root.append(buttons(go(c, k.custom, 'customize'), cfg.claude ? go(c, k.report, 'report') : null));
     return root;
@@ -987,6 +993,81 @@ function modAccessoryEditor(c, draft, labels) {
   addRange('height', 8, 320, 1);
   paint();
   return root;
+}
+
+// ---------- Mods: what a mode looks like ----------
+
+// The preview shown for one mode in the list: her own cut-out, with the mode applied — a palette
+// tinted over her, an accessory at its real place, a skin's PNG layers over the whole body. Every
+// image comes from the mode itself (an embedded PNG or the HTTPS address it was created from), so
+// the preview costs no request that the mode did not already ask for, and nothing here executes.
+// A music mode changes none of her looks, so it gets no picture of her at all (null).
+const PREVIEW_RATIO = 0.22;
+const PREVIEW_SPRITE = { width: 240, height: 420, pad: 56, canvasWidth: 352, canvasHeight: 532 };
+
+function previewStage(ratio = PREVIEW_RATIO) {
+  const stage = el('div', 'ring__mod-preview');
+  stage.style.width = `${Math.round(PREVIEW_SPRITE.canvasWidth * ratio)}px`;
+  stage.style.height = `${Math.round(PREVIEW_SPRITE.canvasHeight * ratio)}px`;
+  const base = el('img', 'ring__mod-preview-base');
+  base.src = '../../assets/capri/capri-full.png';
+  base.alt = '';
+  base.draggable = false;
+  base.style.width = `${PREVIEW_SPRITE.width * ratio}px`;
+  base.style.height = `${PREVIEW_SPRITE.height * ratio}px`;
+  base.style.left = `${PREVIEW_SPRITE.pad * ratio}px`;
+  base.style.top = `${PREVIEW_SPRITE.pad * ratio}px`;
+  stage.append(base);
+  return stage;
+}
+
+// A skin's layers, at the sprite's own size: the same placement the overlay uses.
+function addPreviewLayers(stage, layers = [], labels = {}, ratio = PREVIEW_RATIO) {
+  let added = 0;
+  for (const layer of layers) {
+    const skin = layer?.appearance;
+    if (!skin || typeof skin.src !== 'string' || !skin.src) continue;
+    if (added >= 8) break;
+    const image = el('img', 'ring__mod-preview-layer');
+    image.src = skin.src;
+    image.alt = labels.layer || '';
+    image.draggable = false;
+    image.style.width = `${PREVIEW_SPRITE.width * ratio}px`;
+    image.style.height = `${PREVIEW_SPRITE.height * ratio}px`;
+    image.style.left = `${PREVIEW_SPRITE.pad * ratio}px`;
+    image.style.top = `${PREVIEW_SPRITE.pad * ratio}px`;
+    if (skin.blend === 'add') image.style.mixBlendMode = 'plus-lighter';
+    stage.append(image);
+    added += 1;
+  }
+  return added;
+}
+
+function modPreviewStage(preview, labels = {}) {
+  if (preview?.kind === 'music') return null; // (nothing of her to show: the card names it instead)
+  const ratio = PREVIEW_RATIO;
+  const stage = previewStage(ratio);
+  if (preview?.kind === 'palette') {
+    const tint = el('i', 'ring__mod-preview-tint');
+    tint.style.width = `${PREVIEW_SPRITE.width * ratio}px`;
+    tint.style.height = `${PREVIEW_SPRITE.height * ratio}px`;
+    tint.style.left = `${PREVIEW_SPRITE.pad * ratio}px`;
+    tint.style.top = `${PREVIEW_SPRITE.pad * ratio}px`;
+    tint.style.background = `linear-gradient(155deg, ${preview.colors?.primary || '#ff2152'}, ${preview.colors?.secondary || '#7b3dff'})`;
+    stage.append(tint);
+  } else if (preview?.kind === 'accessory' && typeof preview.image === 'string' && preview.image) {
+    const item = el('img', 'ring__mod-preview-item');
+    item.src = preview.image;
+    item.alt = labels.accessoryPosition || '';
+    item.draggable = false;
+    const layout = accessoryLayout(preview.layout && typeof preview.layout === 'object' ? preview.layout : {}, ratio);
+    item.style.width = `${layout.width}px`;
+    item.style.height = `${layout.height}px`;
+    item.style.left = `${layout.left}px`;
+    item.style.top = `${layout.top}px`;
+    stage.append(item);
+  }
+  return stage;
 }
 
 const mods = {
@@ -1382,6 +1463,19 @@ const mods = {
         c.host.setInteractive?.(true);
       }
     }));
+    root.append(button(k.importSkin || 'Import a .capri-skin appearance', async () => {
+      try {
+        const result = await c.host.skinsImport?.();
+        if (result?.canceled) return;
+        if (!result?.ok) throw new Error(result?.error || 'The skin could not be installed.');
+        c.state.modsError = '';
+        await refreshMods();
+      } catch (error) {
+        showModError(error);
+      } finally {
+        c.host.setInteractive?.(true);
+      }
+    }));
     root.append(note(k.importHint || 'Import palette or accessory mods here.', true));
     root.append(modError);
     const modsRoot = el('div', 'ring__mods');
@@ -1399,6 +1493,12 @@ const mods = {
         c.fit?.();
         return;
       }
+      // Appearance skins are their own format: one active at a time, listed beside the modes.
+      let skins = [];
+      try {
+        const result = await c.host.skinsList?.();
+        if (result?.ok && Array.isArray(result.skins)) skins = result.skins;
+      } catch {}
       const paletteMods = mods.filter((mod) => !mod.problem && mod.kind === 'palette');
       const appearanceMods = mods.filter((mod) => !mod.problem && mod.kind === 'appearance');
       const musicMods = mods.filter((mod) => !mod.problem && mod.kind === 'music');
@@ -1523,36 +1623,102 @@ const mods = {
       if (paletteMods.length) {
         modsRoot.append(heading(k.paletteMods || 'Palette mods'));
         for (const mod of paletteMods) {
-          modsRoot.append(modeToggle(mod, mod.name + (mod.version ? ` · ${mod.version}` : '')));
-          modsRoot.append(button(k.edit || 'Edit', () => beginEdit(mod)));
+          const card = el('div', 'ring__mod-card');
+          const stage = modPreviewStage(mod.preview, k);
+          if (stage) card.append(stage);
+          const body = el('div', 'ring__mod-card-body');
+          body.append(modeToggle(mod, mod.name + (mod.version ? ` · ${mod.version}` : '')));
+          body.append(buttons(
+            button(k.edit || 'Edit', () => beginEdit(mod)),
+            button(k.removeMod || 'Remove', async () => {
+              await runModAction(() => c.host.modsUninstall?.(mod.id));
+            }, { danger: true }),
+          ));
+          card.append(body);
+          modsRoot.append(card);
           if (c.state.editModId === mod.id) modsRoot.append(renderEditor(mod));
-          modsRoot.append(button(k.removeMod || 'Remove', async () => {
-            await runModAction(() => c.host.modsUninstall?.(mod.id));
-          }, { danger: true }));
         }
       }
       if (appearanceMods.length) {
         modsRoot.append(heading(k.appearanceMods || 'Appearance mods'));
         for (const mod of appearanceMods) {
+          const card = el('div', 'ring__mod-card');
+          const stage = modPreviewStage(mod.preview, k);
+          if (stage) card.append(stage);
+          const body = el('div', 'ring__mod-card-body');
           if (mod.remoteImageHost) {
-            modsRoot.append(note(fmt(k.remoteImage || 'Remote image from {host}; loaded while this mod is enabled.', { host: mod.remoteImageHost }), true));
+            body.append(note(fmt(k.remoteImage || 'Remote image from {host}; loaded while this mod is enabled.', { host: mod.remoteImageHost }), true));
           }
-          modsRoot.append(modeToggle(mod, mod.name + (mod.version ? ` · ${mod.version}` : '')));
-          modsRoot.append(button(k.edit || 'Edit', () => beginEdit(mod)));
+          body.append(modeToggle(mod, mod.name + (mod.version ? ` · ${mod.version}` : '')));
+          body.append(buttons(
+            button(k.edit || 'Edit', () => beginEdit(mod)),
+            button(k.removeMod || 'Remove', async () => {
+              await runModAction(() => c.host.modsUninstall?.(mod.id));
+            }, { danger: true }),
+          ));
+          card.append(body);
+          modsRoot.append(card);
           if (c.state.editModId === mod.id) modsRoot.append(renderEditor(mod));
-          modsRoot.append(button(k.removeMod || 'Remove', async () => {
-            await runModAction(() => c.host.modsUninstall?.(mod.id));
-          }, { danger: true }));
         }
       }
       if (musicMods.length) {
         modsRoot.append(heading(k.musicModes || 'Music modes'));
         for (const mod of musicMods) {
           const version = mod.version ? ` · ${mod.version}` : '';
-          modsRoot.append(modeToggle(mod, `${mod.name}${version} · ${fmt(k.trackCount || '{count} tracks', { count: mod.trackCount || 0 })}`));
-          modsRoot.append(button(k.removeMod || 'Remove', async () => {
+          const card = el('div', 'ring__mod-card');
+          // No picture of her here: a music mode leaves how she looks untouched. The card says what
+          // it is (name, tracks) and nothing else.
+          const body = el('div', 'ring__mod-card-body');
+          body.append(modeToggle(mod, `${mod.name}${version} · ${fmt(k.trackCount || '{count} tracks', { count: mod.trackCount || 0 })}`));
+          body.append(button(k.removeMod || 'Remove', async () => {
             await runModAction(() => c.host.modsUninstall?.(mod.id));
           }, { danger: true }));
+          card.append(body);
+          modsRoot.append(card);
+        }
+      }
+      if (skins.length) {
+        modsRoot.append(heading(k.skins || 'Appearance skins'));
+        modsRoot.append(note(k.skinsHint || 'Data-only PNG layers drawn over Capri. One skin at a time; importing one runs no code.', true));
+        for (const skin of skins) {
+          if (skin.problem) {
+            modsRoot.append(note(`${skin.fileName || skin.id}: ${skin.problem}`, true));
+            modsRoot.append(button(k.removeMod || 'Remove', async () => {
+              await runModAction(() => c.host.skinsUninstall?.(skin.fileName || skin.id));
+              await refreshMods();
+            }, { danger: true }));
+            continue;
+          }
+          const version = skin.version ? ` · ${skin.version}` : '';
+          const card = el('div', 'ring__mod-card');
+          const stage = modPreviewStage(null, k);
+          card.append(stage);
+          const body = el('div', 'ring__mod-card-body');
+          body.append(toggle(`${skin.name}${version}`, skin.active, async (on) => {
+            await runModAction(() => c.host.skinsSetEnabled?.(skin.id, on));
+            await refreshMods();
+          }, { hint: fmt(k.skinLayers || '{count} layers', { count: skin.layerCount || 0 }) }));
+          body.append(buttons(
+            button(k.previewSkin || 'Preview', async () => {
+              try {
+                const result = await c.host.skinsLayers?.(skin.id);
+                if (!result?.ok) throw new Error(result?.error || 'The skin layers could not be loaded.');
+                const base = stage.querySelector('.ring__mod-preview-base');
+                stage.replaceChildren(...(base ? [base] : []));
+                if (!addPreviewLayers(stage, result.layers || [], k)) {
+                  throw new Error(k.skinPreviewFailed || 'This skin has no layer to show.');
+                }
+              } catch (error) {
+                showModError(error);
+              }
+            }),
+            button(k.removeMod || 'Remove', async () => {
+              await runModAction(() => c.host.skinsUninstall?.(skin.id));
+              await refreshMods();
+            }, { danger: true }),
+          ));
+          card.append(body);
+          modsRoot.append(card);
         }
       }
       const brokenMods = mods.filter((mod) => mod.problem);
@@ -1562,7 +1728,7 @@ const mods = {
           await runModAction(() => c.host.modsUninstall?.(mod.fileName || mod.id));
         }, { danger: true }));
       }
-      if (!paletteMods.length && !appearanceMods.length && !musicMods.length && !brokenMods.length) {
+      if (!paletteMods.length && !appearanceMods.length && !musicMods.length && !skins.length && !brokenMods.length) {
         modsRoot.append(note(k.noMods || 'No mods installed', true));
       }
       c.fit?.();
@@ -1769,6 +1935,16 @@ const more = {
       button(c.lang === 'en' ? 'Rock paper scissors' : c.lang === 'ru' ? 'Камень-ножницы-бумага' : 'Pierre-feuille-ciseaux', () => { c.hide(); c.host.openLocalGame?.('rock-paper-scissors'); }),
       button('2048', () => { c.hide(); c.host.openLocalGame?.('2048'); }),
     ));
+    // Her comments on a game, and what each game answers to (src/main/game-commands-window.js)
+    root.append(toggle(
+      c.lang === 'en' ? 'Game reactions' : c.lang === 'ru' ? 'Реакции на игру' : 'Réactions de partie',
+      cfg.gameReactions !== false,
+      (on) => c.set({ gameReactions: on }),
+    ));
+    root.append(buttons(button(
+      c.lang === 'en' ? 'Game commands…' : c.lang === 'ru' ? 'Команды игр…' : 'Commandes des jeux…',
+      () => { c.hide(); c.host.gameCommandsShow?.(); },
+    )));
     root.append(heading(c.lang === 'en' ? 'Tools' : c.lang === 'ru' ? 'Инструменты' : 'Outils'));
     root.append(buttons(
       button(c.lang === 'en' ? 'Drawing board' : c.lang === 'ru' ? 'Рисование' : 'Tableau de dessin', () => { c.hide(); c.host.openDrawing?.(); }),

@@ -12,7 +12,9 @@ p { line-height:1.5 }
 button { margin:6px 6px 6px 0; padding:9px 12px; color:#f5f7fb; background:#181e29; border:1px solid #53e9ff55; cursor:pointer }
 button:hover { border-color:var(--pink) }
 button:disabled { opacity:.45; cursor:not-allowed }
-select { padding:8px; color:#f5f7fb; background:#171d27; border:1px solid #53e9ff55 }
+select,input[type=text] { padding:8px; color:#f5f7fb; background:#171d27; border:1px solid #53e9ff55 }
+.screen-memory label { display:block; margin:8px 0 0; color:var(--muted); font-size:12px }
+.screen-memory input[type=text] { width:100%; max-width:420px }
 .danger { border-color:#ff2e7888; color:#ff8aad }
 .choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:6px; margin:12px 0 }
 .choice,.data-row,.file-row { padding:9px; border-bottom:1px solid #ffffff12 }

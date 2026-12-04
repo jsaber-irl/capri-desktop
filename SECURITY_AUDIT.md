@@ -136,8 +136,12 @@ meantime. Both are Windows paths; the macOS builds return before either runs.
 Limits and gaps: the guard counts only outcomes recorded as `executed`, so a refused or failed
 action does not consume the hourly allowance. It applies to confirmed desktop-control clicks and
 to typing; the global stop also releases window possession and refuses a new grab, but possession
-is not otherwise journaled and PC-care commands keep their existing per-operation confirmations.
-Volume and window placement are undoable, but other system actions are not yet. It is a local rate and stop mechanism, not a sandbox: a compromised
+is not otherwise journaled. PC-care commands keep their existing per-operation confirmations; since
+the Partie A pass below they are also cancelled by the global stop and leave one `system`/`care`
+journal line. Volume, window placement, brightness, microphone mute, the default audio output, the
+Wi-Fi/Bluetooth radios, a window sent to another screen, minimise-all, the theme, game mode, a
+startup app and an overwritten saved setup each register their own inverse; the inverse stays a
+closure in Main, is never persisted or sent over IPC, and a refused action registers none. It is a local rate and stop mechanism, not a sandbox: a compromised
 Main process could call the adapter directly, and it does not replace macOS Accessibility/Screen
 Recording checks or the operating system's own permissions. The tests use a fake clock, a fake
 window and a fake pointer adapter; the global shortcut and journal export were exercised in
@@ -262,9 +266,15 @@ click gate, the typing path, window possession and the PC adapters cannot descri
 differently. `system.act()` answers an action with no adapter on this platform with
 `{ ok: false, code: 'unsupported-platform', message }` instead of a bare `false`; `chat.js` renders
 that message rather than a generic failure, and `system.supported()` drives the menu. A refused
-window grab now carries a `message` that the overlay speaks through `onCarryRefused`. Limits:
-`windows.js` keeps its own close-tab wording, and `unkeep.js`, `devices.js` and `setups.js` still
-build ad-hoc text; only the wording and one refusal code changed, not the guard's authorization.
+window grab now carries a `message` that the overlay speaks through `onCarryRefused`. The PC-care
+modules joined that table: `unkeep.js`, `devices.js`, `setups.js`, `cleanup.js` and the
+settings/snippet/power paths in `system.js` answer with a named code (`permission`,
+`unsupported-platform`, `busy`, `disabled`, `not-found`, `invalid`, `helper-failed`) and the shared
+sentence instead of a bare `false`, and one new rule, `not-ours`, says that something is not hers to
+remove. No refusal sentence, reason code or journal line carries a path, a file name or a value;
+the PC-care journal target is a short label from a fixed table (`nettoyage`, `micro`, `mode jeu`…).
+Limits: `windows.js` keeps its own close-tab wording, and only wording and refusal codes changed,
+not the guard's authorization.
 
 **Deletion receipts.** `privacy-tools.js` records each deletion in `purge-receipts.json` (mode 0600,
 atomic rename, at most 20 receipts): an id, an ISO date, an operation (`purge-all`,
@@ -299,3 +309,137 @@ new IPC channel, no remote call and no free-form dialogue. Checked in an Electro
 real preload and protocol: three rounds scored correctly, the match ended at three points, a new
 match cleared the score, every scoring round reached the overlay, nothing was clipped at 540×520
 and the window logged no console error. The installed app was not clicked through by hand.
+
+## Partie A pass (2.9.0): voice, PC care, screen memory, skins, games, media tab and menus
+
+Reviewed in the same source pass, against the 2.9.0 working tree. Everything below is a source-level
+review plus automated tests; no Electron window was opened in this pass, so none of it is a runtime
+verification unless a paragraph says otherwise.
+
+**Voice health and interruptions.** `src/main/voice-diagnostics.js` writes
+`voice-diagnostics.json` in Capri's userData with mode 0600 and an atomic rename, bounded to the
+last twenty failures and a fixed set of failure codes. The file stores the last generation duration
+and throughput, the last download throughput and the last twenty failures as `{ at, engine, code }`.
+The report the hub shows adds the live picture: which engine is selected and whether it can speak,
+the device the local Chatterbox server chose, and the byte/file count of the cache she measured. It
+holds no utterance text, no API key, no provider URL and no path outside the cache folders she made;
+every value is re-validated on read, and a write failure is swallowed so a diagnostic can never stop
+speech. The cache walk is bounded to 4000 files, six levels and no
+symlinks, which keeps start-up from freezing on a huge model folder. The live report carries the
+cache folder path because it measured it, but that path is one of her own directories and it is
+never written to the file. Barge-in reads the microphone input she already has: your voice 1.8× above
+the listening floor for 320 ms stops synthesis and drops the pending utterance, a synthesis start
+that produces no audio within `TTS_START_TIMEOUT_MS` (15 s) fails visibly and the system voice
+speaks, and a `devicechange` or an ended track is reported and re-opened explicitly. Residual risk:
+the barge-in threshold is a heuristic, so speaker echo or a loud room can false-trigger it, and a
+quiet voice over hers may not; the timeout is a fixed value rather than one adapted per engine. No
+real audio device, engine or microphone change was exercised here.
+
+**Interruptible PC care.** `src/main/job-cancel.js` gives each long job its own token; `system.js`
+owns the registry and `main.js` wires the guard's `onStop` to `cancelJobs()`. A cancelled token stays
+cancelled, so a later request never inherits an older stop, and every runner asks
+`shouldContinue()` before starting a step; the long jobs (`clean`, `updateAll`, `trashDuplicates`,
+`launchSetup`, `rescue`, `gameMode`) also register cleanup that kills a `winget` child or ends a
+wait. The refusal is the shared `stopped` sentence and the journal line is
+`{ kind: 'system', origin: 'care', target: <short label>, outcome: 'cancelled' | 'refused' }`, so no
+file name or path reaches the journal. A stopped guard refuses every action in the `CHANGES` set and
+still answers the read-only checks (`heavy`, `space`, `updates`, `info`, `startup`, `internet`,
+`outputs`, `usb`). Residual risk: a step already inside a blocking operating-system call cannot be
+interrupted until it returns, and a job stopped mid-way can leave a partial result (some apps
+closed, some updates installed) — the reply says it was cancelled rather than complete. The Windows
+paths were exercised with fake PowerShell answers and a fake `winget`, not on a real PC.
+
+**Screen memory.** `src/main/screen-memory.js` is the only writer, and nothing calls it on a timer,
+at start-up or from the periodic vision path (`eyes.js` cannot reach the module; a test pins that).
+The data window handler is sender-checked, requires a native confirmation naming the folder and the
+retention, and takes one frame with Capri's window hidden. The image is validated (JPEG signature,
+≤ 8 MiB, base64 length checked before decoding, exclusive creation, 0600 in a 0700 folder) and the
+index holds only what the window shows. Every index field is re-validated: a malformed entry is
+dropped, a JPEG without a valid entry is reported as `orphan:<file>` and can be deleted through the
+same validated path, and an index write that fails deletes the picture instead of leaving an
+invisible capture. Retention, category deletion, the purge scope check and the bounded receipt all
+cover the new category with relative names only. Residual risk: the stored picture is a full frame of
+whatever was on screen and is not encrypted at rest, like the rest of the userData folder; the
+confirmation is the only gate in front of it, and orphan pictures are removed only when the user
+asks. No real capture was taken here (no Electron run).
+
+**Data-only skins and previews.** `src/main/skins.js` validates before it installs: a strict key
+allow-list, 1–8 layers, each an embedded PNG at exactly 240×420 pixels with its signature and real
+IHDR dimensions read from the bytes, ≤ 96 KB per layer, ≤ 512 KB of PNG in total, ≤ 768 KB file,
+unique layer ids and only the `appearance` permission. A layer cannot be a path or a URL, a skin
+cannot execute code, and an invalid layer installs nothing. One skin is active at a time; installs
+are atomic with mode 0600 under the user's mods folder, an existing id is refused rather than
+overwritten, and removal deletes the single file and clears the active id. Mutating handlers check
+the overlay sender; `skins:list` and `skins:active` are read-only and not sender-checked, and return
+only installed-skin metadata and the user's own layer images. `data-mods.js` previews hand the
+renderer validated colours, clamped geometry and an image it can really load (an embedded PNG data
+URL, or an HTTPS image address with no embedded credentials), never a relative or arbitrary path. Residual risk: a valid skin is
+arbitrary artwork drawn over her, so it can imitate a different appearance but cannot run anything;
+the `add` blend relies on Chromium's `plus-lighter`, and the tint mask and layer stacking were not
+looked at in a running window.
+
+**Game commands and reactions.** `gameCommands` is user-authored text, normalised in one shared
+module: at most eight phrases per action per game, 60 characters each, deduplicated, unknown games
+and actions dropped. Every literal character is escaped before matching and the match is
+whole-message, so a phrase cannot become a pattern that matches other text; the `{n}` slot accepts a
+digit or a number word inside the game's own range, and a two-digit column is still refused. A
+matched command travels only to the open game window through sender-checked preload IPC, never to
+the OS and never to a provider. `game-reactions.js` decides in Main: the `gameReactions` switch
+silences everything, two lines of the same game are at least 20 s apart, and one window sends at
+most 30 a session; end-of-game lines skip the interval but not the session bound. Residual risk: a
+very short user phrase can claim a message that was meant for the model, but the blast radius is
+opening or closing a local game window. No capture, clip or network call is involved; clips are not
+implemented.
+
+**Music metadata and media-tab close.** `browser-media.js` reads the page's own Media Session through
+a constant AppleScript probe: artwork is filtered to HTTPS or data URLs and bounded in size, and
+position/duration values that are not finite, negative or beyond 24 hours are discarded, with the
+position clamped to the track. The close path is a new automation surface and is deliberately
+narrow: `closeMedia()` in `browser-tabs.js` reads the tab list, requires exactly one tab with that
+exact allow-listed address, closes it by window/tab position (Safari `close tab`, Chromium
+`delete tab`), then re-reads and reports `closed` only if the address is gone; duplicates return
+`ambiguous` and close nothing. Linux and Firefox refuse with the shared `unsupported-platform`
+sentence. Windows reuses the existing UI-Automation helper on the foreground tab, so a tab that is
+not in front is explained rather than guessed at. The renderer sends only an HTTP(S) music address;
+no window name, tab index or browser command comes from it. Residual risk: a page that changes its
+address, a slow browser, or two genuinely identical tabs can make the close refuse or mis-report;
+closing a tab is a browser-level action through the browser's own automation interface. Only
+fixtures were used (Spotify, Deezer, YouTube Music shapes in `tests/fixtures/music-probes/`); no real
+browser session was closed here.
+
+**Click-through.** `clickThrough` is off by default and applied with
+`setIgnoreMouseEvents(true, { forward: true })`, restored on disable and at quit, and re-applied
+when her visibility changes; the hover re-arm path and the `overlay:interactive` handler both
+re-check the setting while it is on, so a stray re-arm cannot make her clickable again. The way back
+is one tray checkbox and the `Ctrl+Alt+T` global shortcut. Residual risk: while it is on the pet
+cannot be clicked at all, so recovery depends on that shortcut or the tray; the registration result
+of the shortcut is not surfaced to the user, so an application that already owns `Ctrl+Alt+T` leaves
+the tray as the only way back. Window behaviour (`setIgnoreMouseEvents`) cannot be exercised by a
+node test: the automated test pins the default, the persistence and the wiring only.
+
+**Menus, platform labels, keyboard and language cost.** The tray is built by `tray-sections.js` in
+the six release-note sections, from one named array each, with one separator between blocks and the
+footer last; the caller decides every item, so grouping changes no capability. `menu-state.js`
+holds `PLATFORM_FEATURES` with `platformAvailable()` and `platformCheckbox()`: an undeclared feature
+counts as unavailable, so an item that forgot to declare itself cannot appear where it would fail,
+and a missing adapter shows a disabled line that says why instead of a checkbox that does nothing.
+`src/renderer/js/nav-keys.js` adds keyboard operation of the hub and the ring with the focus trapped
+in the window, a visible focus ring and a single tab stop for the ring. Escape follows a fixed
+order — cancel an armed two-press delete, close an open panel, then close the window — which is a
+safety choice, not a data boundary: keyboard use exposes nothing new. `scripts/lang-audit.js` is
+read-only: it counts 2140 localised strings across the tables and call sites, reports per-language
+gaps, writes no file and exits 0; no interface language was added in this release.
+
+**Verification status.** New automated tests pin these behaviours: `tests/voice-diagnostics.test.js`,
+`tests/prepare-voice.test.js`, `tests/pc-care.test.js`, `tests/screen-memory.test.js`,
+`tests/skins.test.js`, `tests/game-commands.test.js`, `tests/media-metadata.test.js`,
+`tests/click-through.test.js`, `tests/tray-menu.test.js`, `tests/nav-keys.test.js`,
+`tests/hub-keyboard.test.js` and `tests/lang-audit.test.js`, beside updated guard, refusal, games,
+music, hub and chat tests. Not verified in this pass: no Electron window was opened, so the new hub
+panels, the three-choice voice screen, the ring cards, the six tray submenus, the focus ring and
+click-through were not seen on screen; no real Spotify, Deezer or YouTube Music session was used,
+only fixtures; the macOS tab close was not exercised against a live browser; the barge-in and the
+synthesis timeout ran against fakes, not a real input device or engine; and the Windows PC-care paths
+were driven by fake PowerShell and `winget` helpers. Automated tests confirm validation, wiring and
+state logic — they are not cross-platform runtime proof, and none of the above should be described
+as verified on a physical machine.

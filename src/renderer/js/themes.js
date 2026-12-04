@@ -125,6 +125,8 @@ export function applyDataModAppearance(appearance, { capriRoot } = {}) {
     accessory.dataset.modWidth = String(mod.width ?? 120);
     accessory.dataset.modHeight = String(mod.height ?? 70);
     accessory.dataset.modAnchor = String(anchor);
+    // a skin layer may add its light to hers instead of covering it (skins.js "blend")
+    accessory.style.mixBlendMode = mod.blend === 'add' ? 'plus-lighter' : '';
   }
   return true;
 }

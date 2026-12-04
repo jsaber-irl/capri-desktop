@@ -46,6 +46,10 @@ document.getElementById('save-retention').addEventListener('click', async () => 
   refresh();
 });
 function say(message) { status.textContent = message; }
+function formatBytes(value) {
+  const bytes = Math.max(0, Number(value) || 0);
+  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} Mo` : bytes >= 1024 ? `${Math.round(bytes / 1024)} Ko` : `${bytes} o`;
+}
 function checkbox(id, label, parent) {
   const wrap = document.createElement('label'); wrap.className='choice';
   const input = document.createElement('input'); input.type='checkbox'; input.value=id; input.checked=id==='structured-memory';
@@ -89,9 +93,9 @@ async function refresh() {
     const meta=document.createElement('p'); meta.className='meta';
     meta.textContent=`Source : ${category.source} · Créé/modifié : ${category.modifiedAt||'non renseigné'} · Stockage : ${category.storage} · Conservation : ${category.retention}`;
     details.append(meta);
-    for(const entry of category.entries||[]) { const item=document.createElement('div');item.className='entry';const text=document.createElement('span');text.textContent=`${entry.role?`${entry.role} · `:''}${entry.content||entry.text||`${entry.createdAt||'Date non renseignée'} · ${entry.category||''}`}`;item.append(text);const facts=document.createElement('p');facts.className='meta';facts.textContent=`Source : ${entry.source||category.source} · Création : ${entry.createdAt||'non renseignée'} · Modification : ${entry.updatedAt||'non renseignée'} · ${entry.expiresAt?`Échéance : ${entry.expiresAt} · `:''}Fonction : ${entry.component||category.label} · Conservation : ${entry.retention||category.retention}`;item.append(facts);if(['conversations','structured-memory','bond','reminders'].includes(category.id)&&entry.id!==undefined&&entry.id!=='claude-session'){const remove=document.createElement('button');remove.className='danger';remove.textContent='Supprimer';remove.addEventListener('click',async()=>{if(!confirm('Supprimer cette entrée locale ?'))return;const result=await api.deleteEntry(category.id,entry.id);say(result.verified?'Entrée supprimée et vérifiée.':result.error||'Suppression non vérifiée.');refresh();});item.append(remove);}details.append(item); }
+    for(const entry of category.entries||[]) { const item=document.createElement('div');item.className='entry';const text=document.createElement('span');text.textContent=`${entry.role?`${entry.role} · `:''}${entry.content||entry.text||`${entry.createdAt||'Date non renseignée'} · ${entry.category||''}`}${Number(entry.bytes)>0?` · ${formatBytes(entry.bytes)}`:''}${entry.file?` · ${entry.file}`:''}`;item.append(text);const facts=document.createElement('p');facts.className='meta';facts.textContent=`Source : ${entry.source||category.source} · Création : ${entry.createdAt||'non renseignée'} · Modification : ${entry.updatedAt||'non renseignée'} · ${entry.expiresAt?`Échéance : ${entry.expiresAt} · `:''}Fonction : ${entry.component||category.label} · Conservation : ${entry.retention||category.retention}`;item.append(facts);if(['conversations','structured-memory','screen-memory','bond','reminders'].includes(category.id)&&entry.id!==undefined&&entry.id!=='claude-session'){const remove=document.createElement('button');remove.className='danger';remove.textContent='Supprimer';remove.addEventListener('click',async()=>{if(!confirm('Supprimer cette entrée locale ?'))return;const result=await api.deleteEntry(category.id,entry.id);say(result.verified?'Entrée supprimée et vérifiée.':result.error||'Suppression non vérifiée.');refresh();});item.append(remove);}details.append(item); }
     row.append(title,details);
-    if(['conversations','structured-memory','bond','reminders','preferences'].includes(category.id)) { const del=document.createElement('button');del.className='danger';del.textContent='Effacer';del.addEventListener('click',async()=>{if(!confirm(`Effacer toute la catégorie « ${category.label} » ?`))return;const cleared=await api.clearCategory(category.id);say(cleared.verified?`Données ${category.id} supprimées et vérifiées.`:cleared.error||'Suppression non vérifiée.');refresh();});row.append(del); }
+    if(['conversations','structured-memory','screen-memory','bond','reminders','preferences'].includes(category.id)) { const del=document.createElement('button');del.className='danger';del.textContent='Effacer';del.addEventListener('click',async()=>{if(!confirm(`Effacer toute la catégorie « ${category.label} » ?`))return;const cleared=await api.clearCategory(category.id);say(cleared.verified?`Données ${category.id} supprimées et vérifiées.`:cleared.error||'Suppression non vérifiée.');refresh();});row.append(del); }
     inventory.append(row);
   }
   structuredPolicy = result.categories.find((item)=>item.id==='structured-memory') || null;
@@ -103,6 +107,62 @@ document.getElementById('purge').addEventListener('click',async()=>{
   const result=await api.purgeAll();say(result.ok&&result.verified?`Dossier local vidé et vérifié. Éléments supprimés : ${result.removed.join(', ')||'aucun'}. Limites : ${result.limitations.join(' ')} Capri redémarre…`:`Purge incomplète. Restants : ${result.remaining?.join(', ')||'inconnus'} · Erreurs : ${JSON.stringify(result.errors||[])}`);
   // The receipt outlives the restart: show it now, the export button stays usable.
   refreshReceipts();
+});
+// Her explicit screen memory: one picture per request. The button is the request; Main confirms it
+// once more, names the folder and the retention, and captures nothing when that is refused.
+const screenCopy = {
+  fr: {
+    title: 'Mémoire d’écran',
+    help: 'Une capture n’est enregistrée que si vous la demandez ici : un seul écran, une seule image, dans un dossier local que vous pouvez vider. La vision périodique de Capri n’écrit jamais dans cette mémoire, et rien n’est envoyé à un fournisseur.',
+    label: 'Nom de la capture (facultatif)',
+    placeholder: 'Ex. : réglage du clavier',
+    button: 'Capture d’écran dans la mémoire…',
+    captured: (label, size, when) => `Capture « ${label} » enregistrée (${size}, ${when}). Elle est supprimable ci-dessous.`,
+    canceled: 'Capture annulée : rien n’a été enregistré.',
+    failed: (error) => `Capture impossible : ${error || 'inconnue'}. Rien n’a été enregistré.`,
+  },
+  en: {
+    title: 'Screen memory',
+    help: 'A capture is stored only when you ask for one here: one screen, one picture, in a local folder you can empty. Capri’s periodic vision never writes here, and nothing is sent to a provider.',
+    label: 'Capture name (optional)',
+    placeholder: 'e.g. keyboard settings',
+    button: 'Capture the screen into memory…',
+    captured: (label, size, when) => `Capture “${label}” stored (${size}, ${when}). You can delete it below.`,
+    canceled: 'Capture canceled: nothing was stored.',
+    failed: (error) => `Capture failed: ${error || 'unknown'}. Nothing was stored.`,
+  },
+  ru: {
+    title: 'Память экрана',
+    help: 'Снимок сохраняется только по вашему запросу здесь: один экран, одно изображение, в локальной папке, которую можно очистить. Периодическое зрение Capri сюда никогда не пишет, и ничего не отправляется провайдеру.',
+    label: 'Название снимка (необязательно)',
+    placeholder: 'Напр.: настройки клавиатуры',
+    button: 'Снимок экрана в память…',
+    captured: (label, size, when) => `Снимок «${label}» сохранён (${size}, ${when}). Его можно удалить ниже.`,
+    canceled: 'Снимок отменён: ничего не сохранено.',
+    failed: (error) => `Снимок не удался: ${error || 'неизвестно'}. Ничего не сохранено.`,
+  },
+};
+const screenText = screenCopy[['fr', 'en', 'ru'].includes(document.documentElement.lang) ? document.documentElement.lang : 'fr'];
+const screenStatus = document.getElementById('screen-status');
+document.getElementById('screen-title').textContent = screenText.title;
+document.getElementById('screen-help').textContent = screenText.help;
+document.getElementById('screen-label-text').textContent = screenText.label;
+document.getElementById('screen-label').placeholder = screenText.placeholder;
+document.getElementById('capture-screen').textContent = screenText.button;
+document.getElementById('capture-screen').addEventListener('click', async () => {
+  const field = document.getElementById('screen-label');
+  const result = await api.captureScreen(field.value.trim().slice(0, 80));
+  if (result && result.ok) {
+    field.value = '';
+    screenStatus.textContent = screenText.captured(
+      result.entry?.label || '',
+      formatBytes(result.entry?.bytes || 0),
+      result.entry?.createdAt ? new Date(result.entry.createdAt).toLocaleString() : '',
+    );
+    refresh();
+    return;
+  }
+  screenStatus.textContent = result?.canceled ? screenText.canceled : screenText.failed(result?.error || '');
 });
 // A readable record of deletions: date, operation, scope, counts and the touched
 // file names. Never the stored values, so the copy is safe to share.

@@ -14,6 +14,7 @@ const prepareLines = require('./prepare-lines');
 const profiles = require('./profiles');
 const { sameModel } = require('./provision');
 const { normalizeVoicePatch } = require('./voice-settings');
+const { voiceDiagnosticsText } = require('./voice-diagnostics');
 
 const GB = 1024 ** 3;
 
@@ -35,7 +36,7 @@ const MINDS = ['ollama', 'cloud', 'skip'];
 
 const SECTIONS = new Set(['manage', 'voice']); // the places of the page a button elsewhere can open it at
 
-function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config, updateConfig, lang, connect, saveVoiceKey, keyPages, voiceKeyPages = {}, cleanup = null, uninstall = null, mind = null, protocolUrl, onClosed }) {
+function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config, updateConfig, lang, connect, saveVoiceKey, keyPages, voiceKeyPages = {}, cleanup = null, uninstall = null, mind = null, voiceStatus = null, applyVoiceFallback = null, beginJob = null, endJob = () => {}, protocolUrl, onClosed }) {
   let win = null;
   let applied = false; // the button was pressed in this window: closing it is not "skip"
   let last = null; // the last look at the PC, for the previews (a look takes a second or two)
@@ -111,6 +112,8 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
     if (VOICES.includes(voice)) {
       patch.ttsEngine = voice;
       patch.provisioned = true;
+      // the short first-run voice screen (prepare.html) stops asking once a voice was picked here
+      patch.voiceFirstDone = true;
       if (!cfg.voiceMode || cfg.voiceMode === 'off') patch.voiceMode = 'chat';
     }
     return patch;
@@ -195,6 +198,12 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
       voiceRobot: cfg.voiceRobot ?? 0, voiceGlitch: cfg.voiceGlitch ?? 0, voiceLayers: cfg.voiceLayers === true,
     } };
   });
+  // Her voice's health (voice-diagnostics.js) and the voice that would speak instead. The report is
+  // codes and counts only; the switch is the one change this panel can make, and it is the user's.
+  ipcMain.handle('hub:voiceDiagnostics', () => (typeof voiceStatus === 'function' ? voiceStatus() : null));
+  ipcMain.handle('hub:voiceFallback', (_e, engine) => (typeof applyVoiceFallback === 'function'
+    ? applyVoiceFallback(String(engine || ''))
+    : { ok: false, error: 'unavailable' }));
   ipcMain.handle('hub:apply', (_e, choice) => apply(choice));
   ipcMain.handle('hub:retry', () => {
     provision.run();
@@ -204,7 +213,11 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
     provision.cancel();
     return true;
   });
-  ipcMain.handle('hub:report', () => provision.report());
+  ipcMain.handle('hub:report', () => {
+    const base = provision.report();
+    const voice = typeof voiceStatus === 'function' ? voiceStatus() : null;
+    return voice ? `${base}\n${voiceDiagnosticsText(voice)}` : base;
+  });
   // what is on this PC because of her, and taking it off (cleanup.js)
   const inventory = async () => (cleanup ? cleanup.inventory({ fresh: true }) : { items: [], ollamaUp: true, total: 0, count: 0 });
   ipcMain.handle('hub:inventory', () => inventory());
@@ -216,7 +229,15 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
   });
   ipcMain.handle('hub:removeAll', async () => {
     if (!cleanup) return { ok: false, removed: [], failed: [], freed: 0, inventory: await inventory() };
-    const res = await cleanup.removeAll();
+    // the same token as a PC-care job from her chat: the global stop ends the list between two
+    // items, and the window then says which of them were already gone
+    const job = beginJob ? beginJob() : null;
+    let res;
+    try {
+      res = await cleanup.removeAll({ token: job });
+    } finally {
+      if (job) endJob(job);
+    }
     last = null;
     return { ...res, inventory: await inventory() };
   });

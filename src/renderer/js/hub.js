@@ -123,6 +123,68 @@
     $('voiceLayers').addEventListener('change', saveVoiceEffects);
   }
 
+  // ---- her voice's health (voice-diagnostics.js): what it is, what failed, and the voice that
+  // would speak instead. Read-only apart from the fallback switch, which the user presses. ----
+
+  let voiceDiag = null;
+
+  const engineName = (id) => ui[`voiceName-${id}`] || String(id || '');
+  const stateName = (state) => ui[`voiceDiagState-${state}`] || String(state || '');
+
+  function renderVoiceDiag(report) {
+    if (report) voiceDiag = report;
+    const r = voiceDiag;
+    $('voiceDiag').hidden = !r;
+    if (!r) return;
+    $('voiceDiagNote').textContent = ui.voiceDiagNote;
+    $('voiceDiagLine').textContent = fill(ui.voiceDiagLine, {
+      engine: engineName(r.engine),
+      state: stateName(r.state),
+      cache: r.cache ? fmtBytes(r.cache.bytes) : ui.voiceDiagNoCache,
+      last: r.lastGeneration ? fill(ui.voiceDiagLast, { ms: r.lastGeneration.ms }) : ui.voiceDiagNone,
+    });
+    // the engines worth a row: the ones that can speak, and the one that is picked (so a broken
+    // pick is visible rather than missing from its own report)
+    const rows = r.engines.filter((e) => e.state === 'ready' || e.id === r.engine).map((e) => {
+      const tr = el('tr');
+      // the detail is the device the voice runs on, its key, or the address of your own server: a
+      // short code the main process already cleaned, never a path
+      tr.append(el('td', '', e.detail ? `${engineName(e.id)} · ${e.detail}` : engineName(e.id)), el('td', '', stateName(e.state)));
+      return tr;
+    });
+    $('voiceDiagTable').tBodies[0].replaceChildren(...rows);
+    const errors = r.errors.slice(0, 3).map((e) => `${ui[`voiceDiagCode-${e.code}`] || e.code} (${engineName(e.engine)})`);
+    $('voiceDiagErrors').textContent = errors.length
+      ? fill(ui.voiceDiagErrors, { list: errors.join(', ') })
+      : ui.voiceDiagErrorsNone;
+    const offer = !r.usable && r.fallback ? String(r.fallback.engine) : '';
+    $('voiceDiagOffer').hidden = !offer;
+    $('voiceDiagFallback').disabled = false;
+    if (offer) $('voiceDiagFallback').textContent = fill(ui.voiceDiagOffer, { engine: engineName(offer) });
+  }
+
+  function bindVoiceDiag() {
+    $('voiceDiagTitle').textContent = ui.voiceDiagTitle;
+    $('voiceDiagFallback').addEventListener('click', async () => {
+      const engine = voiceDiag?.fallback?.engine;
+      if (!engine) return;
+      const out = $('voiceDiagState');
+      $('voiceDiagFallback').disabled = true;
+      const res = await window.hub.voiceFallback(engine).catch(() => ({ ok: false }));
+      out.textContent = res?.ok
+        ? fill(ui.voiceDiagSwitched, { engine: engineName(engine) })
+        : ui.voiceDiagSwitchFailed;
+      out.dataset.kind = res?.ok ? 'ok' : 'bad';
+      if (res?.ok) {
+        voiceDiag = await window.hub.voiceDiagnostics().catch(() => null);
+        renderVoiceDiag();
+        refreshPlan();
+      } else {
+        $('voiceDiagFallback').disabled = false;
+      }
+    });
+  }
+
   function buildVoice() {
     const rec = data.recommended.voice.engine;
     buildChoices($('voiceChoices'), 'voice', [
@@ -372,7 +434,7 @@
     button.onclick = () => {
       if (working) return;
       if (armed.has(button)) {
-        clearTimeout(armed.get(button));
+        clearTimeout(armed.get(button).timer);
         armed.delete(button);
         button.dataset.armed = 'false';
         button.textContent = label;
@@ -381,11 +443,13 @@
       }
       button.dataset.armed = 'true';
       button.textContent = typeof sure === 'function' ? sure() : sure;
-      armed.set(button, setTimeout(() => {
+      const entry = { label, timer: 0 };
+      armed.set(button, entry);
+      entry.timer = setTimeout(() => {
         armed.delete(button);
         button.dataset.armed = 'false';
         button.textContent = label;
-      }, 6000));
+      }, 6000);
     };
   }
 
@@ -610,6 +674,70 @@
     renderSample(res, res.ok ? ui.sampleOk : ui[`sampleErr-${res.error}`] || ui['sampleErr-copy'], !res.ok);
   }
 
+  // ---- the keyboard (nav-keys.js): Tab stays in the window, Escape gives back a delete waiting for
+  // its second press before it closes anything, and the arrows walk the services. Everything it
+  // needs is already in the page: it adds no control and changes no wording. ----
+
+  const nav = window.NavKeys || {};
+
+  // A delete waiting for its second press is the only confirmation this window has: Escape takes it
+  // back and says nothing was deleted, instead of closing the window under an unsure user.
+  function disarmAll() {
+    let any = false;
+    for (const [button, entry] of armed) {
+      clearTimeout(entry.timer);
+      button.dataset.armed = 'false';
+      button.textContent = entry.label;
+      any = true;
+    }
+    armed.clear();
+    return any;
+  }
+
+  function keyboardEscape() {
+    const action = nav.escapeAction?.({ armed: armed.size > 0, openPanel: Boolean(document.querySelector('details[open]')) });
+    if (action === 'cancel-confirm') {
+      disarmAll();
+      return undefined;
+    }
+    if (action === 'close-panel') {
+      const panel = document.querySelector('details[open]');
+      if (panel) {
+        panel.open = false;
+        panel.querySelector('summary')?.focus();
+      }
+      return undefined;
+    }
+    window.hub.close();
+    return undefined;
+  }
+
+  // The window opens on a control rather than on nothing, so Tab starts somewhere the user can see.
+  function focusFirst() {
+    if (document.activeElement && document.activeElement !== document.body) return;
+    nav.focusables?.(document.body)[0]?.focus();
+  }
+
+  // The services are buttons: the arrows move between them, Enter or Space tries the one focused.
+  function bindProvidersKeys() {
+    $('providers').addEventListener('keydown', (event) => {
+      if (!nav.ARROWS?.includes(event.key)) return;
+      const list = [...$('providers').children].filter((b) => !b.disabled);
+      const at = list.indexOf(event.target);
+      if (at < 0) return;
+      const next = nav.stepIndex(at, list.length, event.key);
+      if (next < 0 || next === at) return;
+      event.preventDefault();
+      list[next].focus();
+    });
+  }
+
+  function bindKeyboard() {
+    if (!nav.attachTrap) return; // (the page still works without its keyboard layer)
+    nav.attachTrap(document, { onEscape: keyboardEscape });
+    bindProvidersKeys();
+  }
+
   // ---- the start ----
 
   function renderPc() {
@@ -651,6 +779,7 @@
     buildModels();
     buildVoice();
     syncVoiceEffects();
+    window.hub.voiceDiagnostics().then((r) => renderVoiceDiag(r)).catch(() => {});
     renderOllamaLine();
     renderRecs();
     renderProviders();
@@ -697,6 +826,7 @@
     $('voiceKeyPage').textContent = ui.cloudGetKey;
     $('voiceSave').textContent = ui.voiceSaveKey;
     bindVoiceEffects();
+    bindVoiceDiag();
     numbered($('installTitle'), ui.installTitle);
     $('installSub').textContent = ui.installSub;
     numbered($('tuneTitle'), ui.tuneTitle);
@@ -716,6 +846,7 @@
     $('skip').textContent = ui.skipAll;
     $('copy').textContent = ui.copyReport;
     $('close').textContent = ui.close;
+    bindKeyboard();
 
     $('rescan').addEventListener('click', async () => { $('rescan').disabled = true; await load(await window.hub.rescan()); $('rescan').disabled = false; });
     $('voiceEngine').addEventListener('change', () => { renderVoiceKey(); refreshPlan(); });
@@ -770,6 +901,7 @@
     window.hub.onFocus(goTo);
     await load(first);
     if (location.hash === '#manage' || location.hash === '#voice') goTo(location.hash.slice(1));
+    focusFirst();
   }
   init();
 })();

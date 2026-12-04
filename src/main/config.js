@@ -15,6 +15,7 @@ const DEFAULTS = {
   possessMove: true, // ...and may shake it, carry it about the screen and bounce it (it goes back where it was)
   visible: true,
   hologram: false, // her system menu's "Hologramme": asleep as a recording of herself, and nothing wakes her
+  clickThrough: false, // the pointer passes through her window to whatever is under it (not Hologram: she keeps living)
   capriCursor: false, // use Capri's custom cursor assets in her overlay window
   welcomed: false,   // she has introduced herself (her welcome panel)
   assistant: 'auto', // the coding assistant she watches: 'claude' or 'codex' ('auto': whichever has her hooks)
@@ -50,6 +51,8 @@ const DEFAULTS = {
   gameClose: [],     // the apps game mode closes, as you named them
   gameMode: null,    // game mode on: { plan, closed, since }, to put everything back after
   gamingMode: false, // quiet presence: user-enabled, local and never detects or controls games
+  gameCommands: {},  // the phrases you added for a local game: { game: { start, move, reset, stop } }, read before the built-in ones (games/commands.js)
+  gameReactions: true, // she says one short line about a local game (a win, a loss, a streak): at most one every 20 s, 30 a session
   memoryRetentionDays: 0, // 0: keep personal memories until the user removes them
   memoryRetentionByCategory: {}, // { fact, preference, goal, note }: days overriding memoryRetentionDays
   updateMode: 'automatic', // automatic checks/downloads, manual, or fully disabled
@@ -76,6 +79,7 @@ const DEFAULTS = {
   voiceRobot: 0,     // ring-modulation amount (0..1)
   voiceGlitch: 0,    // bit-crush/tremolo amount (0..1)
   voiceLayers: false, // two quiet copies, one higher and one lower
+  voiceFirstDone: false, // the short first-run voice screen was answered (prepare.html): it stops asking
   chatterboxDir: '', // 'chatterbox': its folder ('' she looks for one with "chatterbox" in its name next to her)
   chatterboxAuto: true, // she starts it with herself and stops it when she quits (off: only an address of your own)
   chatterboxUrl: '', // an already running Chatterbox server of your own (http://127.0.0.1:8004/v1): then she starts nothing

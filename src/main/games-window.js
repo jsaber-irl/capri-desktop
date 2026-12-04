@@ -1,4 +1,6 @@
 'use strict';
+const { createReactionGate } = require('./game-reactions');
+
 const GAMES = Object.freeze({ 'tic-tac-toe': 'Morpion', 'connect-four': 'Puissance 4', 'rock-paper-scissors': 'Pierre-feuille-ciseaux', '2048': '2048' });
 
 const REACTIONS = Object.freeze({
@@ -8,15 +10,27 @@ const REACTIONS = Object.freeze({
   '2048': new Set(['win', 'game-over', 'big-merge', 'high-tile']),
 });
 
-function createGamesWindow({ BrowserWindow, ipcMain, preload, screen = null, lang = () => 'fr', protocolUrl = 'capri://app/src/renderer/game.html', onReaction = () => {} }) {
+// What a chat command may ask a game window to do. The window still owns its board: it applies the
+// move (or refuses it) and reports what happened.
+const COMMANDS = new Set(['move', 'reset', 'stop']);
+const COMMAND_TIMEOUT_MS = 2000;
+
+function createGamesWindow({
+  BrowserWindow, ipcMain, preload, screen = null, lang = () => 'fr',
+  protocolUrl = 'capri://app/src/renderer/game.html', onReaction = () => {},
+  // The reaction switch and its bounds come from Main, never from a game window: see game-reactions.js.
+  reactionsEnabled = () => true, now = () => Date.now(), minIntervalMs, maxPerSession,
+}) {
   const windows = new Map();
   const pendingMoves = new Map();
   let moveSerial = 0;
+  const gate = createReactionGate({ enabled: reactionsEnabled, now, minIntervalMs, maxPerSession });
   const owns = (event) => [...windows.values()].some((win) => win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame);
   const open = (id) => {
     const game = String(id || ''); if (!Object.hasOwn(GAMES, game)) return { ok: false, error: 'Jeu inconnu.' };
     const current = windows.get(game);
     if (current && !current.isDestroyed()) { current.show(); current.focus(); return { ok: true, reused: true }; }
+    gate.reset(game); // a window opened again is a new game session for its reactions
     const area = screen?.getPrimaryDisplay?.().workAreaSize || { width: 1280, height: 800 };
     const desired = game === '2048' ? { width: 570, height: 760 }
       : game === 'connect-four' ? { width: 600, height: 760 }
@@ -50,11 +64,14 @@ function createGamesWindow({ BrowserWindow, ipcMain, preload, screen = null, lan
     const game = [...windows].find(([, win]) => win?.webContents === event.sender)?.[0];
     const name = String(reaction || '');
     if (!REACTIONS[game]?.has(name)) return { ok: false, error: 'Réaction inconnue.' };
+    // The switch, the interval and the session count all live here, so a window cannot flood her.
+    const allowed = gate.allow(game, name);
+    if (!allowed.ok) return { ok: false, reason: allowed.reason };
     onReaction({ game, reaction: name });
-    return { ok: true };
+    return { ok: true, reason: '' };
   });
-  // A column asked in chat or during a call reaches only the open Connect Four window. The window
-  // stays the owner of the grid: it applies the move (or refuses it) and reports what happened.
+  // A column or a cell asked in chat or during a call reaches only the open window of that game.
+  // The window stays the owner of the grid: it applies the move (or refuses it) and reports back.
   ipcMain.on('games:move-result', (event, result) => {
     if (!owns(event)) return;
     const requestId = String(result?.id || '');
@@ -65,18 +82,53 @@ function createGamesWindow({ BrowserWindow, ipcMain, preload, screen = null, lan
     if (result?.ok === true) item.resolve({ ok: true });
     else item.resolve({ ok: false, error: String(result?.error || 'rejected') });
   });
-  const moveConnect4 = (column) => {
-    const win = windows.get('connect-four');
+  const sendToGame = (game, payload, timeout = COMMAND_TIMEOUT_MS) => {
+    const win = windows.get(game);
     if (!win || win.isDestroyed()) return Promise.resolve({ ok: false, error: 'not-open' });
-    const col = Number(column);
-    if (!Number.isInteger(col) || col < 1 || col > 7) return Promise.resolve({ ok: false, error: 'bad-column' });
-    const requestId = `c4-${++moveSerial}`;
+    const requestId = `${game}-${++moveSerial}`;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => { pendingMoves.delete(requestId); resolve({ ok: false, error: 'timeout' }); }, 2000);
+      const timer = setTimeout(() => { pendingMoves.delete(requestId); resolve({ ok: false, error: 'timeout' }); }, timeout);
       pendingMoves.set(requestId, { resolve, timer, win });
-      win.webContents.send('games:command', { id: requestId, game: 'connect-four', column: col - 1 });
+      win.webContents.send('games:command', { id: requestId, game, ...payload });
     });
   };
-  return { open, moveConnect4, close: (id) => windows.get(id)?.close(), isOpen: (id) => Boolean(windows.get(id) && !windows.get(id).isDestroyed()), list: () => Object.keys(GAMES) };
+  const moveConnect4 = (column) => {
+    const col = Number(column);
+    if (!Number.isInteger(col) || col < 1 || col > 7) return Promise.resolve({ ok: false, error: 'bad-column' });
+    return sendToGame('connect-four', { action: 'move', column: col - 1 });
+  };
+  // A cell is asked the way it is drawn: 1 to 9, top left to bottom right.
+  const moveTicTacToe = (cell) => {
+    const number = Number(cell);
+    if (!Number.isInteger(number) || number < 1 || number > 9) return Promise.resolve({ ok: false, error: 'bad-cell' });
+    return sendToGame('tic-tac-toe', { action: 'move', cell: number });
+  };
+  // Starting over waits for the window to say it did; stopping closes the window, so it is not
+  // waited on (the window answers and closes itself).
+  const commandGame = (game, action) => {
+    const id = String(game || '');
+    const name = String(action || '');
+    if (!Object.hasOwn(GAMES, id)) return Promise.resolve({ ok: false, error: 'unknown-game' });
+    if (!COMMANDS.has(name)) return Promise.resolve({ ok: false, error: 'unknown-command' });
+    const win = windows.get(id);
+    if (!win || win.isDestroyed()) return Promise.resolve({ ok: false, error: 'not-open' });
+    if (name === 'stop') {
+      win.webContents.send('games:command', { id: `stop-${++moveSerial}`, game: id, action: 'stop' });
+      gate.reset(id);
+      return Promise.resolve({ ok: true });
+    }
+    gate.reset(id);
+    return sendToGame(id, { action: 'reset' });
+  };
+  return {
+    open,
+    moveConnect4,
+    moveTicTacToe,
+    commandGame,
+    reactionGate: gate,
+    close: (id) => windows.get(id)?.close(),
+    isOpen: (id) => Boolean(windows.get(id) && !windows.get(id).isDestroyed()),
+    list: () => Object.keys(GAMES),
+  };
 }
 module.exports = { GAMES, createGamesWindow };

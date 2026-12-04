@@ -1,0 +1,19 @@
+{
+  "note": "Shape of a probe read from music.youtube.com (macOS Safari): three artwork sizes as YouTube publishes them, the playlist name in the album field when a playlist is playing, and the <video> element used for audio playback.",
+  "probe": {
+    "version": 2,
+    "title": "Consume (feat. Goon Des Garcons)",
+    "artist": "Chase Atlantic",
+    "album": "Beauty in Death (Full Album)",
+    "artwork": [
+      { "src": "https://lh3.googleusercontent.com/f0e1f0e1=w60-h60-l90-rj", "sizes": "60x60" },
+      { "src": "https://lh3.googleusercontent.com/f0e1f0e1=w120-h120-l90-rj", "sizes": "120x120" },
+      { "src": "https://lh3.googleusercontent.com/f0e1f0e1=w544-h544-l90-rj", "sizes": "544x544" }
+    ],
+    "playing": true,
+    "playbackState": "playing",
+    "position": 61,
+    "duration": 211,
+    "element": "video"
+  }
+}

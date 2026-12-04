@@ -1,6 +1,13 @@
 /* Her main menu: the preparation window's look (prepare.css), with cards to choose from. */
 
 body { overflow-y: auto; }
+
+/* the keyboard: every control says where it is. The cards and panels already outline themselves on
+   focus-within; this covers the buttons, the links and the summaries that had nothing. */
+.hub :focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+/* the two empty stops that keep Tab in this window (nav-keys.js): no room, no pointer, still
+   focusable */
+.focus-guard { position: fixed; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; opacity: 0; pointer-events: none; }
 .hub { padding: 22px 24px 18px; display: flex; flex-direction: column; gap: 16px; min-height: 100%; max-width: 840px; margin: 0 auto; }
 
 .card { background: var(--ink-2); border-left: 4px solid var(--violet); padding: 14px 16px 14px; box-shadow: 5px 5px 0 oklch(0.1 0.03 300); }

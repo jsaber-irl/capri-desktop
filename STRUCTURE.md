@@ -32,26 +32,35 @@ capri-desktop/
 ├── hooks/                  Claude Code, Codex, and Antigravity event hooks
 ├── scripts/                Development, setup, demo, release, and hook-install scripts
 │   ├── create-update-manifest.js  Asset hashing and Ed25519 manifest signing in CI
-│   └── generate-update-key.js      Offline Ed25519 key-pair generator
+│   ├── generate-update-key.js      Offline Ed25519 key-pair generator
+│   └── lang-audit.js               Localised strings per file and language (npm run lang:audit)
 ├── src/
 │   ├── main/               Electron Main process and platform/service adapters
 │   │   ├── main.js          Startup, windows, IPC registration, tray, lifecycle
-│   │   ├── data-mods.js     Validated local palette/accessory mods and saved-version history
+│   │   ├── data-mods.js     Validated local palette/accessory mods, previews and saved-version history
+│   │   ├── skins.js         Data-only .capri-skin PNG layers, one active, stored under mods/skins
 │   │   ├── chess-game.js    Chess rules, SAN and in-memory position snapshots
 │   │   ├── chess-window.js  Chess window, guarded commands and state publication
 │   │   ├── games-window.js  Local game windows, reaction allowlist and column-move delivery
+│   │   ├── game-reactions.js  Reaction switch, 20 s apart and 30 a window session
+│   │   ├── game-commands-window.js  Per-game command profile editor window
 │   │   ├── music-player.js Fixed-size mini-player window, local-track requests and playback IPC
 │   │   ├── music-control.js Shared media controller and platform reader adapters
 │   │   ├── browser-media.js  Safari/Chrome/Edge/Brave/Vivaldi tab reader for music sites (macOS)
+│   │   ├── browser-tabs.js   Allowlisted tab list and the verified media-tab close
 │   │   ├── config.js        Persistent user configuration
 │   │   ├── structured-memory.js  Structured local memory store
 │   │   ├── privacy-tools.js Local Markdown import/export, inventory, retention, deletion receipts and purge
+│   │   ├── screen-memory.js One explicit screenshot, its index entry and orphan detection
 │   │   ├── data-window.js  Data-management window, folder dialogs and guarded IPC
 │   │   ├── draw-window.js  Drawing window, validated local files and autosave
 │   │   ├── editor-window.js  Local Finder-like file browser, text editor, image editor and PDF reader
 │   │   ├── computer-control.js  Permission-gated primary-screen capture, cursor overlay, and click adapter
 │   │   ├── action-guard.js      Desktop action journal, profiles, hourly/task limits, session maximum, and global stop
 │   │   ├── action-menu.js       "Capri's actions" tray submenu, built once for the tray and the tests
+│   │   ├── tray-sections.js     The six tray sections, their order and separators
+│   │   ├── menu-state.js        Which options the current platform can actually offer
+│   │   ├── job-cancel.js        Cancel token and registry of running PC-care jobs
 │   │   ├── refusals.js          One refusal vocabulary (fr/en/ru) shared by the guard, desktop control, the mover and the PC adapters
 │   │   ├── action-journal-window.js  Read-only action journal window, filters, refresh and export
 │   │   ├── action-journal-export.js  Bounded JSON export of the six journal fields
@@ -77,6 +86,8 @@ capri-desktop/
 │   │   ├── active-page.js / active-page.ps1  Read-only active browser tab detection
 │   │   ├── stt.js / tts.js  Speech recognition and synthesis
 │   │   ├── voice-settings.js  Validated pitch, speed, robot, glitch and layer settings
+│   │   ├── voice-diagnostics.js  Bounded voice health record: engine, cache, speeds, 20 failure codes
+│   │   ├── diagnostics.js   Capability report, including the voice block
 │   │   ├── screen.js        Screen capture and display support
 │   │   └── bridge.js        Loopback coding-assistant hook bridge
 │   ├── renderer/
@@ -91,12 +102,14 @@ capri-desktop/
 │   │   │   ├── ears.js      Voice input and conversation flow
 │   │   │   ├── reminders.mjs Reminders and timer scheduling
 │   │   │   ├── ring*.js     Circular menu and its UI
+│   │   │   ├── nav-keys.js  Keyboard decisions, group walking and focus trap for the hub and the ring
 │   │   │   └── panel.js     Chat, status, and notification panel
 │   │   ├── styles/          Overlay, menu, and dedicated-window styles
-│   │   ├── games/           Standalone tic-tac-toe, Connect Four, rock-paper-scissors and 2048 game logic
+│   │   ├── games/           Standalone tic-tac-toe, Connect Four, rock-paper-scissors and 2048 logic, plus the command profiles (commands.js)
 │   │   ├── index.html       Main overlay document
 │   │   ├── chess.html / chess-ui.js / chess.css  Chess board, history navigation and orientation
 │   │   ├── game.html / game.js / game.css        Tic-tac-toe, Connect Four, rock-paper-scissors and 2048 game windows
+│   │   ├── game-commands.html / .js / .css        Per-game command profiles and the reaction switch
 │   │   ├── editor.html / editor.js / editor.css  Finder-like file browser, text reader/editor, image editor and PDF page viewer
 │   │   ├── action-journal.html / .js / .css        Read-only action journal with outcome filters and search
 │   │   ├── computer-control.html / .js / .css     Compact live preview, target proposal, and control panel
@@ -116,6 +129,7 @@ capri-desktop/
 │   ├── computer-control-preload.js  Narrow preview, proposal, cancellation, and pointer-action API
 │   ├── computer-control-confirm-preload.js  Allow/refuse access to the one pending click plan
 │   ├── games-preload.js     Local-game window API
+│   ├── game-commands-preload.js  Per-game command window API
 │   ├── version-preload.js   Narrow update-window API
 │   ├── hub-preload.js       Settings-window API
 │   ├── terminal-preload.js  Terminal-window API
@@ -146,6 +160,18 @@ colour pickers for effect colours and numeric controls for hue, mix, saturation,
 Accessory editing includes a scaled Capri preview that can be dragged, pixel-exact X/Y inputs, and
 size sliders. The card is wider than other circular-menu cards, stays vertically centered after
 asynchronous content loads, and its body scrolls when the content exceeds the viewport.
+
+`modPreview()` gives every installed mod a validated preview for the Mods tab: a palette becomes two
+`#rrggbb` colours and a hue, an accessory becomes the embedded PNG or an HTTPS image with its host
+and its clamped layout, and a music mode becomes a track count; a relative source path is never
+handed to the renderer. `skins.js` adds the `.capri-skin` appearance format beside the mods: one
+file holding 1–8 PNG layers at the sprite's own 240×420, each at most 96 KB and 512 KB of PNG in a
+file of at most 768 KB, a `blend` of `normal` or `add` and an allow-listed key set. It checks the
+PNG signature and the real IHDR dimensions, stores `<id>.capri-skin` under `mods/skins/` in 0600
+with the active id in `skins.json`, replaces the active skin when another is enabled, refuses a
+reinstall and leaves no file behind on uninstall. The renderer merges the active skin's layers after
+the appearance mods on the existing accessory layer, so they follow her move, turn and scale; a
+layer that fails to load leaves her as she was, and no skin can execute code or reach the network.
 
 ## Main flows
 
@@ -201,6 +227,21 @@ media element. Play/pause and seeking act on that same element. A tab whose page
 browser's Apple Events JavaScript setting is listed read-only, with its title and the reason, rather
 than being driven.
 
+`browser-media.js` reads the page's Media Session rather than scraping it: three pure helpers pick
+the artwork (the largest up to 1024 pixels, the smallest above it as a fallback, https or data URLs
+only), make a position or duration that is missing, negative or beyond 24 hours safe and clamp the
+position to the track, and read the playlist name; `music-control.js` shares one
+`parseSessionMetadata` with the native, MPRIS, GSMTC and browser adapters. Local fixtures for
+Spotify, Deezer and YouTube Music pin that parsing in `tests/media-metadata.test.js`; playing each
+service in a real browser on each system remains a manual check. `browser-tabs.js` holds the
+verified media-tab close: on macOS it reads the tab list, requires exactly one tab with that exact
+address, closes it by its own window/tab position, reads the list again and only reports `closed`
+when the address is gone (two matching tabs are `ambiguous` and nothing is closed); Windows reuses
+the UI-Automation helper on the foreground tab, verifies by re-reading the tab count and asks you to
+bring the tab forward when it is not the frontmost, and Linux or a browser without an adapter
+refuses with the shared sentence. The mini-player exposes it as the header ⊘ button and a **Fermer l'onglet**
+row action, disabled with the reason when the adapter is missing.
+
 ### Page and document translation
 
 `translation-window.js` owns a single compact window with two paths. For a web page,
@@ -247,6 +288,16 @@ window can export as JSON through a sender-checked save dialog, and verifies the
 `userData` purge. Native directory and
 confirmation dialogs are owned by the Main process.
 
+`screen-memory.js` is the one store a screenshot can enter, and only from **Capturer** in that
+window: `data-tools:capture-screen` checks the sender, a native confirmation names the folder and
+the retention, the frame comes from the existing `screen.js` capture with the overlay hidden and the
+same macOS gate, and the JPEG (signature checked, at most 8 MiB) is written under `screen-memory/`
+in 0600 with a `screen-memory.json` index in 0600 holding a bounded label, its date, size and expiry.
+The inventory lists it as its own category with provenance and orphans (a picture without a valid
+entry), individual and category deletion cover it, the retention preview and apply accept a `screen`
+duration, the full purge counts it, and the receipts name only relative files. The periodic vision
+path cannot reach it.
+
 ### Drawing and local games
 
 `draw-window.js` owns a dedicated drawing window and validates bounded normalized strokes before
@@ -292,9 +343,13 @@ The window opens from the system tray's **Outils** submenu and from the circular
 section, and it never contacts an AI provider or the network.
 
 `refusals.js` holds the one sentence each refusal rule shows, in French, English and Russian: the
-action guard, `computer-control.js`, `mover.js` and `system.js` take their wording from it instead
-of writing their own, so a rule reads the same wherever it stops an action, and an action with no
-adapter on the platform is refused by name rather than by a silent failure.
+action guard, `computer-control.js`, `mover.js`, `system.js`, `unkeep.js`, `devices.js`, `setups.js`
+and `cleanup.js` take their wording from it instead of writing their own, so a rule reads the same
+wherever it stops an action, and an action with no adapter on the platform is refused by name
+rather than by a silent failure or a bare `false`. `refusedResult()` builds the answer those helpers
+return, the table gained one rule (`not-ours`, for something that is not hers to remove), and the
+chat's PC-care flow shows that sentence in every mutating action instead of announcing a refusal as
+done.
 
 `computer-control.js` owns the optional control window, primary-display capture, permission gate,
 coordinate validation, and platform pointer adapters. `action-guard.js` is the one gate in front of
@@ -307,11 +362,20 @@ immediately before the platform adapter runs; a refusal clears the pending plan 
 reason. `hands:type` and `hands:prepare` ask it too, so typing stops with the same switch. `Ctrl+Alt+X`
 and the tray stop a pending plan, the moving cursor, further clicks and typing until the user
 resumes; the same stop puts back a window `mover.js` is holding and refuses a new grab until
-resume. PC-care jobs are not interrupted mid-run. Each outcome is appended to `action-journal.json` in Capri's user-data folder with a short
+resume. The same stop cancels a running PC-care job between its steps through `job-cancel.js` (a
+cancel token and a registry of running jobs): a cleanup, a duplicate scan or trash, a saved-setup
+launch, a rescue, game mode (saving the apps it must restore), update-all (stopping the
+package-manager child while keeping finished installs) and the data window's remove-all check the
+token between two items, answer with the shared `stopped` sentence and journal a `cancelled` entry
+with a short label. A stopped user is refused anything that changes the PC, while read-only checks
+still answer. Each outcome is appended to `action-journal.json` in Capri's user-data folder with a short
 target label only, bounded to 500 entries and stripped of control characters. `rememberUndo()`/`undoLast()`
-keep at most twenty inverses for five minutes in memory; volume changes and `system.arrange()`
-window placements register one (the undo closure is kept out of the IPC reply); the tray's
-**Undo the last action** runs the newest one and journals it.
+keep at most twenty inverses for five minutes in memory; volume changes, `system.arrange()` window
+placements, brightness, microphone mute, the default audio output, the Wi-Fi/Bluetooth radios, a
+window moved to another screen, minimise-all, the system theme, game mode, a startup app and an
+overwritten saved setup register one (the undo closure is kept out of the IPC reply); `main.js`
+names each inverse, and the tray's **Undo the last action** runs the newest one and journals it. A
+refused action registers none.
 The same paragraph's click path remains confirmation-first: a proposal alone never clicks. Explicit click requests in `chat.js` route
 through a validated overlay IPC handler to this window; voice-call transcripts share the chat path.
 The dedicated preload exposes status, snapshot, click proposals, cancellation, resizing, and
@@ -325,7 +389,8 @@ current adapter targets the primary display and a single confirmed click per req
 control and its compact preview default to off. A persistent `computerControlPreview` preference
 independently shows or hides the compact preview panel; enabling desktop control opens that panel
 when the preference is on.
-System-tray configuration controls are grouped beneath Settings without changing their
+System-tray configuration now lives in six sections — **Capri AI**, **Système**, **Interaction**,
+**Apparence**, **Personnalité**, **Outils** — built by `tray-sections.js` without changing their
 underlying config keys.
 
 `games-window.js` opens independent, work-area-bounded windows for allowlisted game IDs.
@@ -340,6 +405,18 @@ forwards to the overlay. The separate chess service records SAN and
 position snapshots; it also supports either player color and a local opening move when Capri plays
 White. `chess-ui.js` renders the move list, read-only position navigation, and visual board rotation
 without changing the live game position. Chess reactions are derived from validated game results.
+
+`renderer/games/commands.js` holds the per-game command profiles, read by both the renderer and
+Main: `gameCommands` in `config.js` keeps at most eight phrases per action and sixty characters
+each, a phrase is matched against the whole message with accents, case and apostrophes ignored,
+`{n}` accepts a digit or a word, movement is bounded to the game's own range and every literal
+character is escaped so a phrase is never a pattern. A start, move, reset or stop command reaches
+only the window that is already open, through sender-checked IPC (`games:move-tictactoe`,
+`games:local-command`); `game-commands-window.js` edits the profiles with its own narrow preload.
+`game-reactions.js` is the one gate for reaction lines: `gameReactions` is read in Main, two lines of
+the same game are at least 20 seconds apart, a window session sends at most 30, end-of-game lines
+skip the interval but still count, and a new window or board resets the session. With the switch off
+the renderer drops the line as well, so nothing is shown or spoken.
 
 `renderer/js/app.js` loads the required main sprite and optional animation frames. `renderer/js/sprite.js`
 fits the rendered character scale to unusually short work areas while retaining the configured
@@ -394,6 +471,39 @@ Her mood values are kept, not reset, so turning the checkbox off wakes her and s
 already felt. Reminder notices and those two exceptions still appear; all other panel dialogue,
 including coding-assistant messages, waits until she is back.
 
+### Voice diagnostics and interruptions
+
+`voice-diagnostics.js` keeps a bounded record in `voice-diagnostics.json` (0600) of the selected
+engine and whether it can speak, the device Chatterbox chose, the measured cache, the last
+generation (milliseconds and characters a second), the last download speed, the last twenty
+repairable failures as codes, and the fallback it recommends; it is fed from `tts.js`, `piper.js`,
+`chatterbox.js` and `speech.js` and never records what was said, a key or a provider address.
+`diagnostics.js` reports it as a `voice` check, the hub shows it read-only behind
+`hub:voiceDiagnostics` and applies the fallback through `hub:voiceFallback`, and the overlay says
+the fallback once every ten minutes. In the renderer, `ears.js` compares your own level with hers
+(320 ms, 1.8× the listening floor, conversation or call mode), stops her, drops the pending
+utterance and calls `onInterrupted`; a `devicechange` listener and a track ending re-open the
+microphone cleanly and explain it in fr/en/ru. `speech.js` bounds a synthesis start with
+`TTS_START_TIMEOUT_MS` (15 s) and then lets the system voice speak. The preparation window's single
+**Ma voix** screen writes `ttsEngine` through `prepare:voice` and records `voiceFirstDone`, so the
+question is asked once.
+
+### Tray menu, the hub and the keyboard
+
+`tray-sections.js` describes the six sections and their order and adds one separator between them,
+so the tray is built from named arrays instead of one flat list; `main.js` keeps the header (version,
+port, mood) first and help, farewell and quit last. `menu-state.js` decides availability:
+`PLATFORM_FEATURES`, `platformAvailable()` and `platformCheckbox()` mean window hands, typing, music
+awareness, rival-tab closing, window listing, macOS permissions, device control and media-tab close
+only appear — or say **Windows uniquement** / **Indisponible sur ce système** — where the adapter
+exists. In the renderer, `nav-keys.js` holds the keyboard decisions as pure functions (`stepIndex`,
+`tabTarget`, `escapeAction`, `isActivation`, `focusables`) plus a group walker and two focus guards:
+the hub traps Tab inside its document, moves arrows and Home/End inside a group, activates with
+Enter or Space and sends Escape to the armed action, then the open panel, then the window; the ring
+uses arrows and Home/End to change sector, Enter to open it, lets forms keep their own keys and is
+one tab stop with `aria-current`. Both styles add an amber `:focus-visible` outline, and neither
+removes it.
+
 ### Tests and scripts
 
 Tests use Node's built-in `node:test` runner. Run all tests with `npm test`; focused scripts such as
@@ -401,7 +511,14 @@ Tests use Node's built-in `node:test` runner. Run all tests with `npm test`; foc
 integration tests may query real devices and sessions and have explicit opt-in environment flags.
 The privacy, drawing, file-editor, games, and update tests cover local data operations, validation,
 game logic, Ed25519 manifests, SHA-512 downloads, and simulated Electron window/IPC lifecycles; they
-do not substitute for interactive cross-platform Electron testing.
+do not substitute for interactive cross-platform Electron testing. The newer suites cover the voice
+diagnostics and the first-run voice screen (`tests/voice-diagnostics.test.js`,
+`tests/prepare-voice.test.js`), a PC-care job stopped mid-run (`tests/pc-care.test.js`), screen memory
+(`tests/screen-memory.test.js`), skins and previews (`tests/skins.test.js`), game commands and
+reactions (`tests/game-commands.test.js`), the media metadata fixtures and click-through
+(`tests/media-metadata.test.js`, `tests/click-through.test.js`), the six-section tray
+(`tests/tray-menu.test.js`), the keyboard map (`tests/nav-keys.test.js`,
+`tests/hub-keyboard.test.js`) and the language audit (`tests/lang-audit.test.js`).
 
 Useful commands:
 
@@ -412,6 +529,7 @@ npm run dev
 npm test
 npm run demo
 npm run check:llm
+npm run lang:audit
 npm run voices:demo
 npm run dist
 npm run dist:mac
@@ -423,4 +541,6 @@ npm run dist:linux
 The application's supported UI and dialogue languages are French, English, and Russian. System
 language detection selects among those languages and falls back to English. A configured AI model
 may answer in another language, but that does not mean Capri's interface or local feature messages
-support it.
+support it. `npm run lang:audit` measures what another language would cost from the sources: 2142
+localised strings today (2092 in dictionaries, 50 inline triples in three files), and no gap left
+between French, English and Russian.

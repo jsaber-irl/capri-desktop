@@ -25,6 +25,7 @@ const MESSAGES = Object.freeze({
     disabled: 'Cette fonction est désactivée dans les réglages de Capri.',
     busy: 'Une autre action de Capri est déjà en cours.',
     'helper-failed': 'L’assistant système de cette action n’a pas répondu : rien n’a été fait.',
+    'not-ours': 'Cette application ou ce dossier n’appartient pas à Capri : elle n’y touche pas.',
     unknown: 'Cette action est refusée par le garde-fou.',
   }),
   en: Object.freeze({
@@ -42,6 +43,7 @@ const MESSAGES = Object.freeze({
     disabled: 'That feature is turned off in Capri’s settings.',
     busy: 'Another Capri action is already running.',
     'helper-failed': 'The system helper for that action did not answer: nothing was done.',
+    'not-ours': 'That program or folder does not belong to Capri: she leaves it alone.',
     unknown: 'That action is refused by the action guard.',
   }),
   ru: Object.freeze({
@@ -59,6 +61,7 @@ const MESSAGES = Object.freeze({
     disabled: 'Эта функция отключена в настройках Capri.',
     busy: 'Другое действие Capri уже выполняется.',
     'helper-failed': 'Системный помощник этого действия не ответил: ничего не сделано.',
+    'not-ours': 'Эта программа или папка не принадлежат Capri: она их не трогает.',
     unknown: 'Это действие отклонено ограничителем.',
   }),
 });
@@ -92,4 +95,14 @@ function moverRefusal(why, lang = 'fr') {
   return refusal(MOVER_REASONS[String(why || '')] || 'unknown', lang);
 }
 
-module.exports = { REFUSALS: MESSAGES, REASONS, LANGS, MOVER_REASONS, isReason, refusal, moverRefusal };
+// The one shape a refused PC action has, whoever produced it: `code` is the stable rule (safe to
+// compare and to journal), `message` is its single sentence in the user's language. `extra` keeps
+// whatever the caller already reports about the failed action (none, admin, busy…).
+function refusedResult(code, lang = 'fr', extra = {}) {
+  const reason = isReason(code) ? String(code) : 'unknown';
+  return { ok: false, code: reason, message: refusal(reason, lang), ...extra };
+}
+
+module.exports = {
+  REFUSALS: MESSAGES, REASONS, LANGS, MOVER_REASONS, isReason, refusal, moverRefusal, refusedResult,
+};

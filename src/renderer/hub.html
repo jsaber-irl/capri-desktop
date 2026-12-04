@@ -68,6 +68,17 @@
         </div>
         <p id="voiceEffectsState" class="keybox__result" role="status" aria-live="polite"></p>
       </details>
+      <details id="voiceDiag" class="panel voice-diag">
+        <summary id="voiceDiagTitle" class="panel__title"></summary>
+        <p id="voiceDiagNote" class="panel__line"></p>
+        <p id="voiceDiagLine" class="panel__line"></p>
+        <table id="voiceDiagTable" class="plan"><tbody></tbody></table>
+        <p id="voiceDiagErrors" class="panel__line"></p>
+        <div id="voiceDiagOffer" class="keybox__row" hidden>
+          <button id="voiceDiagFallback" type="button" class="btn btn--small"></button>
+        </div>
+        <p id="voiceDiagState" class="keybox__result" role="status" aria-live="polite"></p>
+      </details>
       <div id="voiceSample" class="panel" hidden>
         <h3 id="sampleTitle" class="panel__title"></h3>
         <p id="sampleNote" class="panel__line"></p>
@@ -140,6 +151,7 @@
       </div>
     </footer>
   </main>
+  <script src="js/nav-keys.js"></script>
   <script src="js/steps-view.js"></script>
   <script src="js/hub.js"></script>
 </body>

@@ -7,18 +7,26 @@
 
 const path = require('node:path');
 const { table } = require('./prepare-lines');
+const { voiceDiagnosticsText } = require('./voice-diagnostics');
 
 const SITES = /^https:\/\/(www\.)?(ollama\.com|python\.org|nodejs\.org)(\/|$)/;
 const AUTO_CLOSE = 6000;
 
-function createPrepare({ BrowserWindow, ipcMain, dialog, shell, clipboard, provision, config, updateConfig, lang, ollamaHost, chatterbox, piper, openAiTab, isHubOpen, protocolUrl }) {
+function createPrepare({ BrowserWindow, ipcMain, dialog, shell, clipboard, provision, config, updateConfig, lang, ollamaHost, chatterbox, piper, openAiTab, openVoiceTab, voiceReport = null, isHubOpen, protocolUrl }) {
   let win = null;
   let userOpened = false; // opened from the menu: it stays until it is closed
   let dismissed = false; // closed on purpose during this run: not opened again by what happens next (a failure at the end is)
   let closeTimer = null;
   let closing = false; // closed by her own code (not by you: that is a "not now")
 
-  const state = () => ({ snapshot: provision.snapshot(), ui: table(lang()), lang: lang(), never: config.load().prepareWindow === false });
+  const state = () => ({
+    snapshot: provision.snapshot(),
+    ui: table(lang()),
+    lang: lang(),
+    never: config.load().prepareWindow === false,
+    // the short voice screen of the first run, until a voice was picked (here or in her main menu)
+    voice: { first: config.load().voiceFirstDone !== true, engine: config.load().ttsEngine || 'system' },
+  });
   const send = (channel, payload) => { if (win && !win.isDestroyed()) win.webContents.send(channel, payload); };
 
   function show({ manual = false } = {}) {
@@ -124,7 +132,35 @@ function createPrepare({ BrowserWindow, ipcMain, dialog, shell, clipboard, provi
     return true;
   });
   ipcMain.on('prepare:openAi', () => openAiTab?.());
-  ipcMain.handle('prepare:report', () => provision.report());
+  // The short voice screen of the first run (A1): one screen, three choices. Nothing is fetched
+  // before it is pressed: the free choice is the system's own voice (no download at all), the model
+  // on this PC is the one the preparation already planned, and the cloud choice opens the place a
+  // key goes in. Advanced settings stay one button away, in her main menu.
+  ipcMain.handle('prepare:voice', async (_e, id) => {
+    const choice = ['local', 'own', 'cloud', 'advanced'].includes(String(id)) ? String(id) : '';
+    if (!choice) return { ok: false, error: 'invalid' };
+    if (choice === 'advanced' || choice === 'cloud') {
+      openVoiceTab?.();
+      return { ok: true, where: 'voice' };
+    }
+    if (choice === 'local') {
+      updateConfig({ ttsEngine: 'system', voiceMode: 'chat', voiceFirstDone: true });
+      dismissed = false;
+      provision.run();
+      return { ok: true, engine: 'system' };
+    }
+    const snap = provision.snapshot();
+    const engine = snap?.plan?.piper === false ? 'chatterbox' : 'piper';
+    updateConfig({ ttsEngine: engine, voiceMode: 'chat', voiceFirstDone: true });
+    dismissed = false;
+    provision.run();
+    return { ok: true, engine };
+  });
+  ipcMain.handle('prepare:report', () => {
+    const base = provision.report();
+    const voice = typeof voiceReport === 'function' ? voiceReport() : null;
+    return voice ? `${base}\n${voiceDiagnosticsText(voice)}` : base;
+  });
   ipcMain.on('prepare:copy', (_e, text) => clipboard.writeText(String(text).slice(0, 20000)));
   ipcMain.on('prepare:open', (_e, url) => { if (SITES.test(String(url))) shell.openExternal(String(url)); });
   ipcMain.on('prepare:never', (_e, on) => updateConfig({ prepareWindow: !on }));

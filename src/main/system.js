@@ -11,7 +11,8 @@ const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { shell, screen } = require('electron');
 
-const { refusal } = require('./refusals');
+const { refusedResult } = require('./refusals');
+const { createJobRegistry } = require('./job-cancel');
 const apps = require('./apps');
 const upkeep = require('./unkeep');
 const devices = require('./devices');
@@ -19,6 +20,62 @@ const setups = require('./setups');
 
 const WIN = process.platform === 'win32';
 const MAC = process.platform === 'darwin';
+
+// The PC-care jobs running right now. The global stop cancels them all (main.js): a job that has
+// not finished is interrupted between two steps, and stays cancelled.
+const jobs = createJobRegistry();
+
+// What a stopped user may not have Capri do: anything that changes something. Reading still
+// answers (what weighs on it, room to make, what starts with Windows, the network): it changes
+// nothing, and it is often why she was stopped in the first place.
+const CHANGES = new Set([
+  'clean', 'trash', 'setStartup', 'updateAll', 'trashDuplicates', 'useOutput', 'mic', 'radio',
+  'eject', 'brightness', 'gameBar', 'rescue', 'toScreen', 'remember', 'launchSetup', 'gameMode',
+  'gameClose', 'snip', 'tidy', 'arrange', 'theme', 'power', 'volume',
+]);
+
+// The ones that run for a while: they hold a token, and the stop ends them between two steps.
+const LONG = new Set(['clean', 'updateAll', 'trashDuplicates', 'launchSetup', 'rescue', 'gameMode']);
+
+// What the journal says the job touched: a short label, never a path or a file name from the disk.
+const LABELS = Object.freeze({
+  clean: 'nettoyage',
+  trash: 'corbeille',
+  setStartup: 'démarrage',
+  updateAll: 'mises à jour',
+  trashDuplicates: 'doublons',
+  useOutput: 'sortie audio',
+  mic: 'micro',
+  radio: 'radio',
+  eject: 'usb',
+  brightness: 'luminosité',
+  gameBar: 'game bar',
+  rescue: 'fenêtres',
+  toScreen: 'fenêtre',
+  remember: 'setups',
+  launchSetup: 'setups',
+  gameMode: 'mode jeu',
+  gameClose: 'mode jeu',
+  snip: 'capture',
+  tidy: 'fenêtres',
+  arrange: 'fenêtre',
+  theme: 'thème',
+  power: 'alimentation',
+  volume: 'volume',
+});
+
+const labelOf = (req) => LABELS[req?.action] || String(req?.action || 'pc').slice(0, 20);
+
+// A PC-care refusal: the guard's own sentences (refusals.js), and one line in the action journal —
+// what she touched, never what she read.
+function refuse(options, req, reason, outcome = 'refused') {
+  try {
+    options.journal?.({ kind: 'system', origin: 'care', target: labelOf(req), outcome, reason });
+  } catch {
+    // the journal is diagnostic: it never keeps an action from answering
+  }
+  return refusedResult(reason, options.lang);
+}
 
 // Her words for them -> Windows' own settings pages (ms-settings:)
 const SETTINGS = {
@@ -52,11 +109,12 @@ const output = (file, args) => new Promise((resolve) => {
   }, (err, stdout) => resolve(err ? '' : stdout));
 });
 
-// Open the appropriate system settings on each platform.
-async function settings(page) {
+// Open the appropriate system settings on each platform. A page with no adapter here is refused by
+// name (her chat says the shared sentence) instead of a silent `false`.
+async function settings(page, { lang = 'fr' } = {}) {
   if (WIN && SETTINGS[page]) {
     await shell.openExternal(`ms-settings:${SETTINGS[page]}`);
-    return true;
+    return { ok: true };
   }
 
   const macSettings = {
@@ -73,7 +131,7 @@ async function settings(page) {
 
   if (MAC && macSettings[page]) {
     await shell.openExternal(macSettings[page]);
-    return true;
+    return { ok: true };
   }
 
   if (process.platform === 'linux') {
@@ -84,11 +142,11 @@ async function settings(page) {
     };
 
     if (linuxSettings[page]) {
-      return run(linuxSettings[page], []);
+      return (await run(linuxSettings[page], [])) ? { ok: true } : refusedResult('helper-failed', lang);
     }
   }
 
-  return false;
+  return refusedResult('unsupported-platform', lang);
 }
 
 // Battery, disk, RAM and local IP information.
@@ -274,26 +332,34 @@ async function volume({ level = null, mute = null } = {}) {
 }
 
 // Screenshot / snipping tool.
-async function snip() {
+async function snip({ lang = 'fr' } = {}) {
   if (WIN) {
     await shell.openExternal('ms-screenclip:');
-    return true;
+    return { ok: true };
   }
 
   if (MAC) {
-    return run('screencapture', ['-i', '-c']);
+    return (await run('screencapture', ['-i', '-c'])) ? { ok: true } : refusedResult('helper-failed', lang);
   }
 
-  return run('gnome-screenshot', ['-a']);
+  return (await run('gnome-screenshot', ['-a'])) ? { ok: true } : refusedResult('unsupported-platform', lang);
 }
 
-// Minimize or restore every window.
-async function tidy(back = false) {
-  if (!WIN) return false;
+// Minimize or restore every window. Windows' own UndoMinimizeAll is the inverse of the minimize,
+// so either way hands back the way to the other.
+async function tidy(back = false, { lang = 'fr', win = WIN, powershell = apps.powershell } = {}) {
+  if (!win) return refusedResult('unsupported-platform', lang);
 
-  return apps.powershell(
+  const ok = await powershell(
     `(New-Object -ComObject Shell.Application).${back ? 'UndoMinimizeALL' : 'MinimizeAll'}()`
   ).then(() => true, () => false);
+  if (!ok) return refusedResult('helper-failed', lang);
+  return {
+    ok: true,
+    back: Boolean(back),
+    undo: () => tidy(!back, { lang, win, powershell }).then((r) => r.ok === true, () => false),
+    undoLabel: back ? 'fenêtres réduites' : 'fenêtres restaurées',
+  };
 }
 
 // Moves an application's main window and reports where it was, so the placement
@@ -354,54 +420,73 @@ async function arrange(name, side, display, {
   return { found: true, name: app.name, ...(undo ? { undo } : {}) };
 }
 
-// Windows dark/light theme.
-async function theme(dark) {
-  if (!WIN) return false;
+// Windows dark/light theme. The theme in use is read first, so switching it can be put back.
+async function theme(dark, { lang = 'fr', win = WIN, powershell = apps.powershell } = {}) {
+  if (!win) return refusedResult('unsupported-platform', lang);
 
   const v = dark ? 0 : 1;
+  const key = '$k = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"; ';
+  const was = Number.parseInt(
+    (await powershell(`${key}(Get-ItemProperty -Path $k -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme`)
+      .catch(() => '')).trim(),
+    10,
+  );
 
-  return apps.powershell(
-    '$k = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"; '
+  const ok = await powershell(
+    key
     + `Set-ItemProperty -Path $k -Name AppsUseLightTheme -Value ${v} -Type DWord; `
     + `Set-ItemProperty -Path $k -Name SystemUsesLightTheme -Value ${v} -Type DWord; `
     + 'Add-Type -Namespace Capri -Name Msg -MemberDefinition \'[DllImport("user32.dll", CharSet = CharSet.Unicode)] '
     + 'public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, UIntPtr w, string l, uint f, uint t, out UIntPtr r);\'; '
     + '$r = [UIntPtr]::Zero; [void][Capri.Msg]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, "ImmersiveColorSet", 2, 3000, [ref]$r)'
   ).then(() => true, () => false);
+  if (!ok) return refusedResult('helper-failed', lang);
+
+  return {
+    ok: true,
+    dark: Boolean(dark),
+    // (0 is the dark theme in this key, 1 the light one)
+    ...(Number.isFinite(was) ? {
+      undo: () => theme(was === 0, { lang, win, powershell }).then((r) => r.ok === true, () => false),
+      undoLabel: was === 0 ? 'thème sombre' : 'thème clair',
+    } : {}),
+  };
 }
 
-// Lock, sleep, shutdown or restart.
-async function power(action, seconds = 60) {
-  if (!WIN) return false;
+// Lock, sleep, shutdown or restart. Each one answers done or refused: a shutdown Windows did not
+// accept (a policy, a helper that did not start) is said, never shown as scheduled.
+async function power(action, seconds = 60, { lang = 'fr' } = {}) {
+  if (!WIN) return refusedResult('unsupported-platform', lang);
 
   const s = String(
     Math.round(Math.min(315360000, Math.max(0, seconds)))
   );
+  const done = async (promise) => ((await promise) ? { ok: true } : refusedResult('helper-failed', lang));
 
   if (action === 'lock') {
-    return run('rundll32.exe', ['user32.dll,LockWorkStation']);
+    return done(run('rundll32.exe', ['user32.dll,LockWorkStation']));
   }
 
   if (action === 'sleep') {
-    return apps.powershell(
+    return done(apps.powershell(
       'Add-Type -AssemblyName System.Windows.Forms; '
       + '[void][System.Windows.Forms.Application]::SetSuspendState([System.Windows.Forms.PowerState]::Suspend, $false, $false)'
-    ).then(() => true, () => false);
+    ).then(() => true, () => false));
   }
 
   if (action === 'shutdown') {
-    return run('shutdown.exe', ['/s', '/t', s]);
+    return done(run('shutdown.exe', ['/s', '/t', s]));
   }
 
   if (action === 'restart') {
-    return run('shutdown.exe', ['/r', '/t', s]);
+    return done(run('shutdown.exe', ['/r', '/t', s]));
   }
 
   if (action === 'cancel') {
-    return run('shutdown.exe', ['/a']);
+    return done(run('shutdown.exe', ['/a']));
   }
 
-  return false;
+  return refusedResult('invalid', lang);
 }
 
 // Summarize duplicate files for Capri's chat.
@@ -442,11 +527,39 @@ function supported(action) {
 }
 
 // Main entry point from her chat (main.js).
-// progress(p) reports long-running operations to the renderer, lang picks the refusal's language.
-function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
+// progress(p) reports long-running operations to the renderer, lang picks the refusal's language,
+// stopped is the guard's global stop, journal writes the one line an action leaves behind.
+//
+// A long job (clean, updates, duplicates, a setup, game mode) holds a cancellation token: the stop
+// cancels it between two steps and the answer is the shared `stopped` sentence, never a success.
+async function act(req = {}, options = {}) {
+  const opts = {
+    display: options.display,
+    progress: typeof options.progress === 'function' ? options.progress : () => {},
+    lang: options.lang || 'fr',
+    stopped: options.stopped === true,
+    journal: typeof options.journal === 'function' ? options.journal : null,
+  };
   if (!supported(req.action)) {
-    return { ok: false, code: 'unsupported-platform', message: refusal('unsupported-platform', lang) };
+    try {
+      opts.journal?.({ kind: 'system', origin: 'care', target: labelOf(req), outcome: 'refused', reason: 'unsupported-platform' });
+    } catch {}
+    return refusedResult('unsupported-platform', opts.lang);
   }
+  if (opts.stopped && CHANGES.has(req.action)) return refuse(opts, req, 'stopped');
+
+  const job = LONG.has(req.action) ? jobs.begin() : null;
+  try {
+    const result = await runAction(req, { ...opts, token: job });
+    if (job?.cancelled) return refuse(opts, req, 'stopped', 'cancelled');
+    return result;
+  } finally {
+    if (job) jobs.end(job);
+  }
+}
+
+// The actions themselves: each one answers with its own shape (or a refusal from refusals.js).
+function runAction(req, { display, progress, lang, token }) {
   const where = WHERE.has(req.where)
     ? req.where
     : 'pictures';
@@ -464,10 +577,10 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
       return upkeep.space();
 
     case 'clean':
-      return upkeep.clean();
+      return upkeep.clean({ token });
 
     case 'trash':
-      return upkeep.trash(String(req.path || ''));
+      return upkeep.trash(String(req.path || ''), { lang });
 
     case 'startup':
       return upkeep.startup();
@@ -475,18 +588,20 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
     case 'setStartup':
       return upkeep.setStartup(
         String(req.name || ''),
-        Boolean(req.on)
+        Boolean(req.on),
+        { lang }
       );
 
     case 'updates':
       return upkeep.updates();
 
     case 'updateAll':
-      return upkeep.updateAll((p) =>
-        progress({
+      return upkeep.updateAll(
+        (p) => progress({
           kind: 'update',
           ...p,
-        })
+        }),
+        { token }
       );
 
     case 'duplicates':
@@ -495,11 +610,12 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
         (p) => progress({
           kind: 'duplicates',
           ...p,
-        })
+        }),
+        { token }
       ).then(shortly);
 
     case 'trashDuplicates':
-      return upkeep.trashDuplicates(where);
+      return upkeep.trashDuplicates(where, { token });
 
     case 'internet':
       return upkeep.internet();
@@ -514,14 +630,16 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
 
     case 'useOutput':
       return devices.useOutput(
-        String(req.id || '')
+        String(req.id || ''),
+        { lang }
       );
 
     case 'mic':
       return devices.mic(
         typeof req.mute === 'boolean'
           ? req.mute
-          : null
+          : null,
+        { lang }
       );
 
     case 'radio':
@@ -529,7 +647,8 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
         req.kind === 'wifi' ? 'wifi' : 'bluetooth',
         typeof req.on === 'boolean'
           ? req.on
-          : null
+          : null,
+        { lang }
       );
 
     case 'usb':
@@ -537,18 +656,20 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
 
     case 'eject':
       return devices.eject(
-        String(req.letter || '')
+        String(req.letter || ''),
+        { lang }
       );
 
     case 'brightness':
       return devices.brightness({
         level: num(req.level),
         by: num(req.by),
-      });
+      }, { lang });
 
     case 'gameBar':
       return devices.gameBar(
-        req.what === 'record' ? 'record' : 'clip'
+        req.what === 'record' ? 'record' : 'clip',
+        { lang }
       );
 
 
@@ -557,12 +678,13 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
     // ==========================================
 
     case 'rescue':
-      return setups.rescue(display);
+      return setups.rescue(display, { token });
 
     case 'toScreen':
       return setups.toScreen(
         String(req.name || '').slice(0, 80),
-        Number.isInteger(req.index) ? req.index : null
+        Number.isInteger(req.index) ? req.index : null,
+        { lang }
       );
 
     case 'remember':
@@ -575,7 +697,8 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
 
     case 'launchSetup':
       return setups.launchSetup(
-        String(req.name || '')
+        String(req.name || ''),
+        { lang, token }
       ).then(async (r) => {
         if (Number.isFinite(r.volume)) {
           await volume({
@@ -593,7 +716,8 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
 
     case 'gameMode':
       return setups.gameMode(
-        Boolean(req.on)
+        Boolean(req.on),
+        { token }
       );
 
     case 'gameClose':
@@ -608,7 +732,8 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
 
     case 'settings':
       return settings(
-        String(req.page)
+        String(req.page),
+        { lang }
       );
 
     case 'info':
@@ -627,11 +752,12 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
       });
 
     case 'snip':
-      return snip();
+      return snip({ lang });
 
     case 'tidy':
       return tidy(
-        Boolean(req.back)
+        Boolean(req.back),
+        { lang }
       );
 
     case 'arrange':
@@ -643,13 +769,15 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
 
     case 'theme':
       return theme(
-        Boolean(req.dark)
+        Boolean(req.dark),
+        { lang }
       );
 
     case 'power':
       return power(
         String(req.what),
-        Number(req.seconds) || 0
+        Number(req.seconds) || 0,
+        { lang }
       );
 
     default:
@@ -657,4 +785,22 @@ function act(req = {}, { display, progress = () => {}, lang = 'fr' } = {}) {
   }
 }
 
-module.exports = { act, arrange, SETTINGS };
+// The global stop (main.js): every PC-care job running now is cancelled between two steps. Returns
+// how many were actually stopped, so the tray can say whether anything was interrupted.
+function cancelJobs(reason = 'stopped') {
+  return jobs.cancelAll(reason);
+}
+
+// A long job started outside her chat (the main menu's "remove everything she installed") gets the
+// same token as the ones act() opens, so the one global stop reaches it too.
+function beginJob() {
+  return jobs.begin();
+}
+
+function endJob(token) {
+  return jobs.end(token);
+}
+
+module.exports = {
+  act, runAction, arrange, tidy, theme, cancelJobs, beginJob, endJob, CHANGES, LONG, LABELS, SETTINGS,
+};

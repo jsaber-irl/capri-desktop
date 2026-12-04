@@ -3,6 +3,7 @@
 const { DEV, devLog } = require('./logger');
 const { randomUUID } = require('node:crypto');
 const tracks = require('../renderer/music-library.js');
+const { musicTarget } = require('./browser-media');
 
 // The card has exactly one readable layout, and the window never resizes: the renderer lays it
 // out inside these bounds and Capri sits above it, so her legs stay in front of the card.
@@ -20,6 +21,9 @@ function createMusicPlayer({
   listMedia,
   getLibrary = () => [],
   tabAction = async () => ({ ok: false, error: 'Action indisponible.' }),
+  // Closing the tab that owns the music: the adapter itself re-reads the tab list before it
+  // answers, so a success here means the tab is really gone.
+  closeMediaTab = async () => ({ ok: false, status: 'unsupported', reason: 'Fermeture non vérifiable sur ce système.' }),
   screen = null,
   getPreferences = () => ({ loop: false, liked: [] }),
   setPreferences = () => {},
@@ -207,6 +211,27 @@ function createMusicPlayer({
   ipcMain.handle('music-player:media', (event, action) => owns(event) ? media({ action }) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('music-player:sessions', (event) => owns(event) ? listMedia() : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('music-player:tab', (event, request) => owns(event) ? tabAction(request) : { ok: false, error: 'Accès refusé.' });
+  // Only the music tab the card is showing can be closed, and only its HTTP(S) address on an
+  // allowlisted music host travels: the renderer never names a window, a tab index or a browser
+  // action of its own.
+  ipcMain.handle('music-player:close-tab', async (event, request = {}) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    const url = typeof request?.url === 'string' ? request.url : '';
+    if (!musicTarget(url)) return { ok: false, status: 'invalid_target', error: 'Cet onglet n’est pas un site musical connu.' };
+    const browser = typeof request?.browser === 'string' ? request.browser.slice(0, 40) : '';
+    const app = typeof request?.app === 'string' ? request.app.slice(0, 40) : '';
+    try {
+      const result = await closeMediaTab({ browser, app, url });
+      if (result?.ok) return { ok: true, status: 'closed', browser: result.browser || browser, url };
+      return {
+        ok: false,
+        status: result?.status || 'not_closed',
+        error: result?.reason || result?.error || 'La fermeture de l’onglet n’a pas pu être vérifiée.',
+      };
+    } catch (error) {
+      return { ok: false, status: 'error', error: error?.message || 'La fermeture de l’onglet a échoué.' };
+    }
+  });
   // Loop and favourites belong to the user, so they live in the persisted configuration
   // rather than in the player document (which is recreated with the window).
   ipcMain.handle('music-player:prefs', (event) => {

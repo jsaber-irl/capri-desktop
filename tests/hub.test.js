@@ -121,7 +121,7 @@ test('warnings: Chatterbox on a plain PC is slow, a model too big for it is heav
 test('the button writes the choice to her config: a model that is there is taken, one that is not is asked of the preparation', async () => {
   const w = world({ have: { ollama: true, models: ['gemma3:4b-it-q4_K_M'], chatterbox: false, piper: false } });
   await w.call('hub:apply', { mind: 'ollama', model: 'gemma3:4b', voice: 'piper' });
-  assert.deepEqual(w.updates[0], { hubDone: true, autoSetup: true, provider: 'ollama', autoMind: true, chatModel: 'gemma3:4b-it-q4_K_M', wantModel: '', ttsEngine: 'piper', provisioned: true, voiceMode: 'chat' });
+  assert.deepEqual(w.updates[0], { hubDone: true, autoSetup: true, provider: 'ollama', autoMind: true, chatModel: 'gemma3:4b-it-q4_K_M', wantModel: '', ttsEngine: 'piper', provisioned: true, voiceFirstDone: true, voiceMode: 'chat' });
   assert.equal(w.prov.runs, 1, 'and the preparation starts');
   const fetch = world();
   await fetch.call('hub:apply', { mind: 'ollama', model: 'gemma3:12b', voice: 'chatterbox' });
@@ -133,7 +133,7 @@ test('the button writes the choice to her config: a model that is there is taken
 test('the mind in the cloud or "not now" leaves who answers her as it is; the voice is set; a voice already chosen keeps its mode', async () => {
   const w = world({ cfg: { provider: 'groq', voiceMode: 'all' } });
   await w.call('hub:apply', { mind: 'cloud', voice: 'system' });
-  assert.deepEqual(w.updates[0], { hubDone: true, autoSetup: true, ttsEngine: 'system', provisioned: true });
+  assert.deepEqual(w.updates[0], { hubDone: true, autoSetup: true, ttsEngine: 'system', provisioned: true, voiceFirstDone: true });
   const skip = world({ cfg: { provider: 'ollama', ttsEngine: 'elevenlabs' } });
   await skip.call('hub:apply', { mind: 'skip' });
   assert.deepEqual(skip.updates[0], { hubDone: true, autoSetup: true }, 'a choice not made is left alone');

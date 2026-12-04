@@ -4,7 +4,7 @@
 // the operating system reports; browser tabs are never inspected through private page APIs.
 const path = require('node:path');
 const cp = require('node:child_process');
-const { browserCloseCapability, browserKey } = require('./browser-tabs');
+const { browserKey, mediaCloseCapability } = require('./browser-tabs');
 
 const ACTIONS = new Set(['status', 'current', 'play', 'pause', 'toggle', 'next', 'previous', 'volume', 'volup', 'voldown', 'seek', 'repeat']);
 // Deezer's desktop application is an Electron build without a scripting dictionary: macOS runs
@@ -52,23 +52,80 @@ function optionalNumber(value) {
   return Number.isFinite(number) && number >= 0 ? number : null;
 }
 
+// A track's own numbers, decided once and purely: a position past the end is a stale page, an
+// artwork that is not an image address is no artwork, and an unreadable time is nothing at all.
+const MAX_MEDIA_SECONDS = 24 * 60 * 60;
+
+function mediaSeconds(value) {
+  if (value == null || value === '') return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > MAX_MEDIA_SECONDS) return null;
+  return number;
+}
+
+// https and data URLs, plus `file:` for a desktop reader whose artwork is a local file (MPRIS
+// points at the file on this PC). A web reader's probe is stricter than this, in browser-media.
+function imageSource(value) {
+  const artwork = optionalText(value);
+  return artwork && /^(https?:\/\/|file:|data:image\/)/i.test(artwork) ? artwork : null;
+}
+
+// The parse step the player and the tests share, so every adapter — native, MPRIS or a browser
+// tab — reaches the card with the same fields and the same guarantees.
+function parseSessionMetadata(raw = {}) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const duration = mediaSeconds(source.duration);
+  const reported = mediaSeconds(source.position);
+  const position = reported == null
+    ? null
+    : (duration != null && duration > 0 ? Math.min(reported, duration) : reported);
+  const album = optionalText(source.album);
+  const playlist = optionalText(source.playlist) || optionalText(source.collection) || album;
+  return {
+    title: optionalText(source.title),
+    artist: optionalText(source.artist),
+    album,
+    playlist,
+    collection: optionalText(source.collection) || playlist,
+    artwork: imageSource(source.artwork || source.artUrl),
+    artworkSize: String(source.artworkSize || '').trim().slice(0, 20) || '',
+    duration,
+    position,
+    readerKind: ['tab', 'element', 'native'].includes(String(source.readerKind || ''))
+      ? String(source.readerKind)
+      : null,
+  };
+}
+
 function normalizeSession(raw, adapter, platform = process.platform) {
   const service = raw.service || serviceName(`${raw.id || ''} ${raw.app || ''} ${raw.url || ''}`);
   const app = String(raw.app || raw.id || adapter);
   const key = browserKey(app) || browserKey(raw.id);
   const mode = raw.mode || (key ? 'web' : 'native');
   const state = String(raw.status || (raw.playing === true ? 'playing' : '')).toLowerCase();
-  const capability = mode === 'web' ? browserCloseCapability(platform, key || app) : { available: false, reason: null, browser: null, mechanism: null };
-  const artwork = optionalText(raw.artwork || raw.artUrl);
-  const safeArtwork = artwork && (/^(https?:|file:|data:image\/)/i.test(artwork)) ? artwork : null;
+  // A web session can only be closed when the browser is named precisely enough for the media
+  // adapter to find (and re-read) that tab: an unreadable session carries the refusal sentence.
+  const capability = mode === 'web'
+    ? mediaCloseCapability(platform, key || app)
+    : { available: false, reason: null, browser: null, mechanism: null };
+  const metadata = parseSessionMetadata(raw);
   return {
     id: String(raw.id || ''), adapter, service, app, mode,
-    title: optionalText(raw.title), artist: optionalText(raw.artist), album: optionalText(raw.album),
-    playlist: optionalText(raw.playlist || raw.collection), url: optionalText(raw.url), artwork: safeArtwork,
-    duration: optionalNumber(raw.duration), position: optionalNumber(raw.position),
+    title: metadata.title,
+    artist: metadata.artist,
+    album: metadata.album,
+    playlist: metadata.playlist,
+    collection: metadata.collection,
+    url: optionalText(raw.url),
+    artwork: metadata.artwork,
+    artworkSize: metadata.artworkSize,
+    readerKind: metadata.readerKind || (mode === 'web' ? 'tab' : 'native'),
+    duration: metadata.duration,
+    position: metadata.position,
     browser: mode === 'web', browserName: key,
     canNavigate: /^https?:\/\//i.test(String(raw.url || '')),
     canClose: mode === 'web' && Boolean(raw.url) && capability.available,
+    closeMechanism: capability.mechanism || null,
     closeCapability: capability,
     // Only the controls the adapter really implements are advertised, so the player never
     // pretends to move a progress bar or repeat a track that the app cannot do.
@@ -387,4 +444,13 @@ function createPlatformAdapters(platform, { execFile = cp.execFile } = {}) {
   return [];
 }
 
-module.exports = { ACTIONS, createMusicController, createPlatformAdapters, normalizeSession, serviceName };
+module.exports = {
+  ACTIONS,
+  createMusicController,
+  createPlatformAdapters,
+  normalizeSession,
+  parseSessionMetadata,
+  mediaSeconds,
+  imageSource,
+  serviceName,
+};

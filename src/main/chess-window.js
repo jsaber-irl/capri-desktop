@@ -1,6 +1,7 @@
 'use strict';
 
 const { ChessGame } = require('./chess-game');
+const { createReactionGate } = require('./game-reactions');
 
 function createChessWindow({
   BrowserWindow,
@@ -11,9 +12,21 @@ function createChessWindow({
   screen,
   getCommandWebContents = () => null,
   onReaction = () => {},
+  // The same switch, interval and session bound as the other local games (game-reactions.js).
+  reactionsEnabled = () => true,
+  now = () => Date.now(),
+  minIntervalMs,
+  maxPerSession,
 }) {
   let win = null;
   const game = new ChessGame();
+  const gate = createReactionGate({ enabled: reactionsEnabled, now, minIntervalMs, maxPerSession });
+  // One line about the game, if the switch and its limits allow it.
+  const react = (reaction) => {
+    if (!gate.allow('chess', reaction).ok) return false;
+    onReaction({ game: 'chess', reaction });
+    return true;
+  };
   const tr = (fr, en, ru) => (lang() === 'en' ? en : lang() === 'ru' ? ru : fr);
   const owns = (event) => Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame);
   const mayStart = (event, request) => event.sender === getCommandWebContents()
@@ -37,6 +50,7 @@ function createChessWindow({
     if (action === 'help') return { ok: true, lines: [tr('Clique une pièce puis sa destination, ou saisis /chess move e2e4.', 'Select a piece then its destination, or enter /chess move e2e4.', 'Выбери фигуру и клетку назначения или введи /chess move e2e4.'), tr('/chess new recommence · /chess resign abandonne.', '/chess new starts over · /chess resign resigns.', '/chess new начинает заново · /chess resign сдаётся.')] };
     if (action === 'start' || action === 'new') {
       if (action === 'new') {
+        gate.reset('chess'); // a new board is a new game session for its reactions
         game.newGame(request.playerColor);
         show(); publish();
         if (game.playerColor === 'b') await game.playComputerOpening({ onState: publish });
@@ -47,23 +61,23 @@ function createChessWindow({
     }
     if (action === 'resign') {
       const state = game.resign(); publish();
-      if (state.status === 'resigned') onReaction({ game: 'chess', reaction: 'capri-win' });
+      if (state.status === 'resigned') react('capri-win');
       return { ok: true, state, lines: [tr('Partie abandonnée.', 'Game resigned.', 'Партия сдана.')] };
     }
     if (action === 'move') {
       const result = await game.playAsync(request.move, { onUserMove: (_state, userMove) => {
         publish();
-        if (userMove?.check) onReaction({ game: 'chess', reaction: 'check' });
-        else if (userMove?.capture) onReaction({ game: 'chess', reaction: 'capture' });
+        if (userMove?.check) react('check');
+        else if (userMove?.capture) react('capture');
       } });
       publish();
       if (result.ok) {
         const state = result.state;
         if (state.status === 'white-won' || state.status === 'black-won') {
-          onReaction({ game: 'chess', reaction: state.winner === state.playerColor ? 'user-win' : 'capri-win' });
-        } else if (state.status === 'draw' || state.status === 'stalemate') onReaction({ game: 'chess', reaction: 'draw' });
-        else if (result.botCheck) onReaction({ game: 'chess', reaction: 'bot-check' });
-        else if (result.botCapture) onReaction({ game: 'chess', reaction: 'bot-capture' });
+          react(state.winner === state.playerColor ? 'user-win' : 'capri-win');
+        } else if (state.status === 'draw' || state.status === 'stalemate') react('draw');
+        else if (result.botCheck) react('bot-check');
+        else if (result.botCapture) react('bot-capture');
       }
       return result.ok ? { ok: true, state: result.state, userMove: result.userMove, botCapture: result.botCapture, botCheck: result.botCheck, lines: [result.botMove ? tr(`Coup de Capri : ${result.botMove}.`, `Capri played ${result.botMove}.`, `Ход Capri: ${result.botMove}.`) : tr(`Coup joué. État : ${result.state.status}.`, `Move played. Status: ${result.state.status}.`, `Ход сделан. Статус: ${result.state.status}.`)] } : { ok: false, error: result.error, state: game.state() };
     }
@@ -74,7 +88,7 @@ function createChessWindow({
     if (!owns(event) && !mayStart(event, request)) return { ok: false, error: 'Accès refusé.' };
     return command(request);
   });
-  return { show, command, get state() { return game.state(); }, isOpen: () => Boolean(win && !win.isDestroyed()), close: () => { if (win && !win.isDestroyed()) win.close(); } };
+  return { show, command, reactionGate: gate, get state() { return game.state(); }, isOpen: () => Boolean(win && !win.isDestroyed()), close: () => { if (win && !win.isDestroyed()) win.close(); } };
 }
 
 module.exports = { createChessWindow };

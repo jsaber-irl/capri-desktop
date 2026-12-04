@@ -44,6 +44,29 @@ export function voiceSettings(cfg = {}) {
   };
 }
 
+// How long the speech engine has to start making the audio. Past it she says so and speaks with the
+// system's voice instead of leaving a silence the user cannot tell from a stuck application.
+export const TTS_START_TIMEOUT_MS = 15000;
+// A fallback is offered out loud at most this often: a broken key would otherwise interrupt every line.
+const FALLBACK_NOTICE_MS = 10 * 60 * 1000;
+// What she says when an engine fails and another voice can speak instead. The engine id is shown as
+// the name the user picked, never as a path or an address.
+const FALLBACK_NAME = { piper: 'Piper', chatterbox: 'Chatterbox', system: 'System', openai: 'OpenAI', elevenlabs: 'ElevenLabs', fish: 'Fish Audio', custom: 'Custom' };
+const FALLBACK_LINES = {
+  fr: (name) => `Ma voix ${name} ne répond pas. Je continue avec ma voix de secours.`,
+  en: (name) => `My ${name} voice is not answering. I’ll go on with my fallback voice.`,
+  ru: (name) => `Мой голос «${name}» не отвечает. Продолжу голосом из резерва.`,
+};
+
+// A promise that gives up after `ms`, answering the shape the speech service would have answered.
+function withTimeout(promise, ms) {
+  let timer = null;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, error: 'the voice did not start in time', code: 'timeout' }), ms);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 // What gets read out: no tags, no emoji, no links, no markdown, not too long.
 export function speakable(text, max = 600) {
   let out = String(text || '')
@@ -78,7 +101,14 @@ export class Speech {
     this.onTalk = null;  // () => void, a beat of her talking (her body nods)
     this.onStart = null; // () => void, she starts talking (ears.js: stop listening to her own voice)
     this.onDone = null;  // () => void, she stopped talking (ears.js: it can listen again)
-    this.onError = null; // (message) => void, the speech service failed (she falls back to the system voice)
+    this.onError = null; // (message, code) => void, the speech service failed (she falls back to the system voice)
+    // she was cut off in the middle of a line, by the user talking over her (ears.js barge-in): the
+    // caller drops the rest of that reply instead of hearing it later, out of order
+    this.onInterrupted = null; // (reason) => void
+    // a repairable failure happened and another engine could speak: ({ engine, code }) => void
+    this.onOffer = null;
+    this.offeredAt = 0; // when a fallback was last said out loud
+    this.startTimeout = TTS_START_TIMEOUT_MS; // how long the engine has to start (a test sets it shorter)
     this.systemVoices = [];
     if (typeof speechSynthesis !== 'undefined') {
       const load = () => { this.systemVoices = speechSynthesis.getVoices(); };
@@ -134,7 +164,9 @@ export class Speech {
     }
   }
 
-  stop() {
+  // `reason` is only passed when someone else cuts her off (a barge-in): it drops the rest of that
+  // reply and tells the caller, where a plain stop (another line, muting her) simply ends it.
+  stop(reason = '') {
     const was = this.current;
     this.current = null;
     this.voice.speaking = false;
@@ -149,7 +181,42 @@ export class Speech {
     this.layers = [];
     this.source = null;
     if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
-    if (was) this.onDone?.();
+    if (was) {
+      this.onDone?.();
+      if (reason) this.onInterrupted?.(reason);
+    }
+  }
+
+  // A failure the user can repair (a key, an engine that stopped) is offered a voice instead of only
+  // reported: the panel line says what happened (onError), and this says out loud which voice takes
+  // over — once in a while, so a broken key does not interrupt every answer.
+  offerFallback(code, fallback) {
+    const engine = String(fallback?.engine || '');
+    if (!engine || engine === this.engine) return;
+    this.onOffer?.({ engine, code });
+    const now = Date.now();
+    if (now - this.offeredAt < FALLBACK_NOTICE_MS) return;
+    if (!this.callMode && !this.wants('chat')) return;
+    this.offeredAt = now;
+    this.notice(engine);
+  }
+
+  // Said with the system's own voice, outside the usual flow: it is the one voice that still works
+  // when the picked engine does not.
+  notice(engine) {
+    if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance === 'undefined') return;
+    const name = FALLBACK_NAME[engine] || engine;
+    const build = FALLBACK_LINES[this.lang] || FALLBACK_LINES.en;
+    try {
+      const u = new SpeechSynthesisUtterance(build(name));
+      u.lang = LOCALES[this.lang] || 'en-US';
+      const voice = this.pickVoice();
+      if (voice) u.voice = voice;
+      u.volume = Math.min(1, (this.voice.volume ?? 0.7) * 1.3);
+      speechSynthesis.speak(u);
+    } catch {
+      // (a system without synthesis: the panel line was the message)
+    }
   }
 
   // ---------- the system's voice ----------
@@ -192,10 +259,13 @@ export class Speech {
 
   // True once played (or cut off), false if the service couldn't (she says it with the system voice then).
   async cloud(text, mood, token) {
-    const res = await this.host.ttsSpeak({ text, mood, lang: this.lang }).catch((err) => ({ ok: false, error: err.message }));
+    const asked = this.host.ttsSpeak({ text, mood, lang: this.lang }).catch((err) => ({ ok: false, error: err.message, code: 'network' }));
+    // an engine that never answers is a failure too, and it is named: waiting for it would leave her silent
+    const res = await withTimeout(asked, this.startTimeout);
     if (this.current !== token) return true;
     if (!res?.ok) {
-      this.onError?.(res?.error || 'failed', res?.code);
+      this.onError?.(res?.error || 'failed', res?.code || 'unknown');
+      this.offerFallback(res?.code || 'unknown', res?.fallback);
       return false;
     }
     const ctx = this.voice.wakeUp();

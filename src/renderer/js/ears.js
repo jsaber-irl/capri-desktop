@@ -16,6 +16,17 @@ const MIN_SPEECH_MS = 300;    // shorter than this: probably nothing, ignore
 const VOICE_LEVEL = 0.012;    // above this RMS counts as speech (her ring menu › Microphone moves it: micThreshold)
 const VAD_MS = 40;            // how often the level is checked (25 times a second is plenty)
 const ECHO_MS = 450;          // after she stops talking, a moment before her own echo is gone
+const BARGE_MS = 320;         // your voice over hers for this long: she stops and listens
+const BARGE_GAIN = 1.8;       // ...and this much above the listening floor, so her own echo never counts
+const BARGE_FLOOR = 0.02;
+
+// A microphone that comes or goes while she listens. Silence would look like a bug, so she says what
+// happened — and opens the microphone again for the same job when it is still there.
+const MIC_LINES = {
+  fr: { gone: 'Le microphone a disparu : rebranche-le ou choisis-en un autre dans mon menu.', moved: 'Le microphone a changé : j’écoute sur le nouveau.' },
+  en: { gone: 'The microphone went away: plug it back, or pick another one in my menu.', moved: 'The microphone changed: I’m listening on the new one.' },
+  ru: { gone: 'Микрофон пропал: подключи его или выбери другой в меню.', moved: 'Микрофон сменился: слушаю новый.' },
+};
 
 // Sensitivity 0..1 (her ring menu) -> the RMS above which a sound counts as your voice: 0 hears only
 // a clear voice (0.035), 1 the faintest (0.003). The default 0.4 is the old fixed 0.012.
@@ -59,6 +70,10 @@ export class Ears {
     this.audioOut = '';     // where "hear yourself" plays (the output device picked in her ring menu › Voice)
     this.monitorHeld = false; // "hear yourself" is on (it keeps one watcher)
     this.monitorCtx = null;
+    this.bargeSince = 0;    // since when your voice is over her own (barge-in)
+    this.deviceWatcher = null; // the one listener of the system's device list
+    this.onBargeIn = null;  // () => void, you talked over her and she stopped (speech.js onInterrupted)
+    this.onDeviceChange = null; // ({ gone }) => void, the microphone came or went
     this.watchers = 0;      // how many things want to see the level (her ring menu's Microphone tab)
     this.metering = false;  // the mic is open only to show the level
     this.onTranscript = null; // (text) => void (chat.js sends it as if typed)
@@ -203,6 +218,11 @@ export class Ears {
       return false;
     }
     this.lastMicError = null;
+    this.watchDevices();
+    // a track that ends on its own (the device went away) is the other half of the device list change
+    for (const track of this.stream.getAudioTracks?.() || []) {
+      track.addEventListener?.('ended', () => { this.microphoneChanged('ended').catch(() => {}); });
+    }
     this.ctx = new AudioContext();
     const src = this.ctx.createMediaStreamSource(this.stream);
     this.analyser = this.ctx.createAnalyser();
@@ -213,13 +233,41 @@ export class Ears {
     return true;
   }
 
-  // Another microphone while this one is open: close it and open the new one for the same job.
+  // Another microphone while this one is open: close it and open the new one for the same job (a
+  // call keeps listening even when the usual microphone setting is off).
   async reopen() {
-    const wasEnabled = this.enabled;
+    const wasListening = this.enabled || this.callActive;
     this.shutMic();
-    if (!wasEnabled) return;
+    if (!wasListening) return;
     if (this.converse) await this.startConverse();
     else if (this.watchers > 0) await this.watch(true, { again: true });
+  }
+
+  // The system's device list changes while she listens (a headset plugged, a Bluetooth microphone
+  // waking, the one you picked unplugged): the stream she holds can be dead by then, and a dead
+  // stream is silent. It is noticed, said, and replaced.
+  watchDevices() {
+    if (this.deviceWatcher || !navigator.mediaDevices) return;
+    this.deviceWatcher = () => { this.microphoneChanged().catch(() => {}); };
+    if (typeof navigator.mediaDevices.addEventListener === 'function') {
+      navigator.mediaDevices.addEventListener('devicechange', this.deviceWatcher);
+    } else if ('ondevicechange' in navigator.mediaDevices) {
+      navigator.mediaDevices.ondevicechange = this.deviceWatcher;
+    }
+  }
+
+  async microphoneChanged(why = '') {
+    if (!this.stream && !this.recording) return;
+    const list = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+    const picked = String(this.deviceId || '');
+    const gone = Boolean(picked) && !list.some((d) => d.kind === 'audioinput' && d.deviceId === picked);
+    // A device list change that leaves the picked microphone in place (an output device, another
+    // microphone) is not hers to touch; a track that ended is, whatever the list says.
+    if (!gone && why !== 'ended') return;
+    const line = (MIC_LINES[this.brain?.lang] || MIC_LINES.en)[gone ? 'gone' : 'moved'];
+    this.panel.say({ kind: 'info', face: 'aside', line, hold: 5000, life: true });
+    this.onDeviceChange?.({ gone });
+    await this.reopen();
   }
 
   // The level meter (her ring menu › Microphone): asks for the level for as long as that tab is on
@@ -346,6 +394,13 @@ export class Ears {
     this.level = shown > this.level ? shown : this.level * 0.8 + shown * 0.2;
     this.onLevel?.(this.level);
     const voice = rms > this.voiceLevel && !this.speaking && now > (this.echoUntil || 0);
+    // Barge-in: she is talking and you are louder, for long enough to be a voice and not her own
+    // echo (the microphone already cancels most of it, and a moment of it is ignored).
+    const loud = rms > Math.max(this.voiceLevel * BARGE_GAIN, BARGE_FLOOR);
+    if (this.speaking && loud && (this.converse || this.callActive)) {
+      this.bargeSince = this.bargeSince || now;
+      if (now - this.bargeSince >= BARGE_MS) this.bargeIn();
+    } else if (!this.speaking) this.bargeSince = 0;
     if (voice) {
       this.voiceSince = this.voiceSince || now;
       this.silenceSince = now;
@@ -361,6 +416,24 @@ export class Ears {
     const quietLong = now - this.silenceSince > SILENCE_MS;
     if (now - this.startedAt > MAX_UTTERANCE || (spoke && quietLong)) this.finish();
     else if (!spoke && now - this.startedAt > 4000 && this.single) this.finish(); // pressed to talk and said nothing
+  }
+
+  // You talk over her: she stops at once and your turn starts. What she was in the middle of is
+  // dropped, never resumed later out of order (speech.js says so through onInterrupted).
+  bargeIn() {
+    this.bargeSince = 0;
+    this.echoUntil = 0;
+    this.speaking = false;
+    this.voiceSince = 0;
+    this.silenceSince = performance.now();
+    try {
+      this.speech?.stop('barge-in');
+    } catch {
+      // (already stopped)
+    }
+    this.onBargeIn?.();
+    if (this.recording) this.setState('listening');
+    else this.startRecording();
   }
 
   finish() {

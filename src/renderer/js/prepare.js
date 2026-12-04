@@ -21,6 +21,50 @@
   const toggleLog = (id) => { if (open.has(id)) open.delete(id); else open.add(id); render(); };
   const oneRow = (s) => window.StepsView.stepRow(s, { ui, actions: ACTIONS, open, toggle: toggleLog });
   let choice = null; // the profile picked in the list, not yet applied
+  let voiceFirst = false; // the first-run voice screen is still to be answered (kept beside the snapshot)
+  let voicePicked = false; // the first-run voice was chosen in this window: the screen steps aside
+
+  // ---- the short voice screen of the first run: one screen, three choices, the advanced settings
+  // one button away. Nothing is fetched before a button is pressed. ----
+
+  const VOICE_CHOICES = [
+    ['vfLocal', 'local', 'voiceFirstLocal', 'voiceFirstLocalTag'],
+    ['vfOwn', 'own', 'voiceFirstOwn', 'voiceFirstOwnTag'],
+    ['vfCloud', 'cloud', 'voiceFirstCloud', 'voiceFirstCloudTag'],
+  ];
+
+  function renderVoiceFirst() {
+    const box = $('voiceFirst');
+    const first = voiceFirst && !voicePicked;
+    box.hidden = !first;
+    if (!first) return;
+    $('vfTitle').textContent = ui.voiceFirstTitle;
+    $('vfNote').textContent = ui.voiceFirstNote;
+    $('vfAdvanced').textContent = ui.voiceFirstAdvanced;
+    for (const [id, , label, tag] of VOICE_CHOICES) {
+      $(id).textContent = `${ui[label]} — ${ui[tag]}`;
+      $(id).disabled = snap.running;
+    }
+    $('vfAdvanced').disabled = snap.running;
+  }
+
+  async function pickVoice(id) {
+    const out = $('vfState');
+    out.textContent = ui.voiceFirstWait;
+    out.dataset.kind = '';
+    const res = await window.prepare.voice(id).catch(() => ({ ok: false }));
+    if (!res?.ok) {
+      out.textContent = ui.voiceFirstFailed;
+      out.dataset.kind = 'bad';
+      return;
+    }
+    if (res.where) return; // (the cloud voice and the advanced settings: her main menu opened at the voice tab)
+    voicePicked = true;
+    voiceFirst = false;
+    out.textContent = fill(ui.voiceFirstDone, { engine: ui[`voiceName-${res.engine}`] || res.engine || '' });
+    out.dataset.kind = 'ok';
+    render();
+  }
 
   // the PC she has looked at, the profile it got, and what that means to fetch
   function renderPc() {
@@ -83,6 +127,7 @@
   function render() {
     if (!snap) return;
     renderPc();
+    renderVoiceFirst();
     const groups = $('groups');
     renderGroups(snap, groups, { ui, actions: ACTIONS, open, toggle: toggleLog });
     const failed = snap.steps.some((s) => s.state === 'failed');
@@ -120,6 +165,9 @@
     $('applyProfile').textContent = ui.applyProfile;
     $('rescan').textContent = ui.rescan;
     $('openAi').textContent = ui.openAi;
+    for (const [id, choiceId] of VOICE_CHOICES.map(([id, value]) => [id, value]).concat([['vfAdvanced', 'advanced']])) {
+      $(id).addEventListener('click', () => pickVoice(choiceId));
+    }
     $('profile').addEventListener('change', (e) => { choice = e.target.value; render(); });
     $('applyProfile').addEventListener('click', async () => {
       const id = choice;
@@ -143,6 +191,7 @@
     $('skip').addEventListener('click', () => window.prepare.skip());
     $('close').addEventListener('click', () => window.prepare.close());
     snap = first.snapshot;
+    voiceFirst = first.voice?.first === true;
     render();
     window.prepare.onChange((next) => { snap = next; render(); });
   }

@@ -103,6 +103,16 @@ overlay, is bounded to 1–7, and reaches only the open Connect Four window thro
 preload IPC. That window stays the owner of the grid and reports whether it applied the move; a
 full column, a finished game, or a reply still being considered is refused rather than written.
 
+Game commands and reactions are bounded in Main. `gameCommands` holds only the phrases the user
+added for a local game (at most eight per action, 60 characters each, deduplicated); every
+character of a phrase is escaped before matching, so a phrase such as `stop.*now` is read as text
+and cannot become a pattern that matches another message, and a matched command reaches only the
+open game window through sender-checked preload IPC — never the operating system. Reactions go
+through `game-reactions.js`: the `gameReactions` switch silences them everywhere, two lines of the
+same game are at least 20 seconds apart, and one game window sends at most 30 a session, so a
+window cannot flood the overlay. Neither feature captures the screen, records a clip or contacts
+the network; game clips are not implemented.
+
 Bundled music is served from Capri's local application assets. Chat and voice-call song requests
 match titles from the fixed `music-library.js` catalog and send only a catalog ID through preload.
 Main accepts the request only from the trusted overlay; the mini-player confirms whether local
@@ -129,6 +139,20 @@ or arbitrary script reaches the browser. Executing script in a tab requires the 
 **Allow JavaScript from Apple Events** setting; without it the tab is listed read-only with the
 reason and is never driven. No page content, history or other tabs are collected, and Capri no
 longer loads remote music pages in its own windows.
+
+Metadata read from a page stays metadata: artwork is restricted to HTTPS or data URLs and to bounded
+sizes, and a position or duration that is not finite, negative or beyond 24 hours is discarded rather
+than trusted. Closing the tab that owns the media is a separate automation surface. On macOS the
+same Apple Events/Automation permission lets Capri read the browser's tab list, and it closes a tab
+only when exactly one tab carries the exact allow-listed music address it was given: it closes that
+tab by its window/tab position, then re-reads the list and reports success only if the address is
+gone. Duplicate matches close nothing. On Windows the close reuses the existing UI-Automation helper
+and acts on the foreground tab, saying so when the tab is not in front; Linux and Firefox refuse with
+the shared refusal sentence. The renderer names only an HTTP(S) music address, never a window, a tab
+index or a browser command. Residual risk: a page that changes its address after the list was read,
+or two genuinely identical tabs, can make the close refuse or be reported as ambiguous; closing a tab
+is a browser-level action taken through the browser's own automation interface, not a Capri-hosted
+page.
 
 When a user asks a recognized factual question, Capri sends that query to the fixed HTTPS Wikipedia
 Action API for the configured French, English, or Russian language and returns its plaintext
@@ -162,6 +186,21 @@ prior versions are retained per mod; restoring a version also snapshots the curr
 snapshots are local user-data files and are not encrypted or included in Capri's external backups.
 An HTTPS accessory image remains a separate opt-in network feature; changing its dimensions or
 position does not download or upload the image.
+
+Appearance skins are data only as well. A `.capri-skin` file holds one to eight embedded PNG layers
+drawn at the sprite's own size, and `skins.js` validates every field before anything is installed: a
+strict key allow-list, 1–8 layers, each an embedded PNG of exactly 240×420 pixels (signature and
+real IHDR dimensions read from the bytes), at most 96 KB per layer and 512 KB of PNG in total, a file
+no larger than 768 KB, unique layer ids and a permissions list that may contain only `appearance`.
+A layer can be neither a file path nor a web address, a skin cannot execute code, and an invalid
+layer installs nothing. One skin is active at a time; files are written atomically under the user's
+mods folder with mode 0600, reinstalling an existing id is refused instead of overwriting it, and
+removing a skin deletes its single file and clears it as active. Import, enable/disable and remove
+requests are accepted only from the trusted overlay; the two read-only handlers (`skins:list`,
+`skins:active`) are not sender-checked and return only installed-skin metadata and the user's own
+layer images. Mod previews hand the renderer only validated colours and an image it can really load
+(an embedded PNG data URL, or an HTTPS image address without embedded credentials); a relative or
+arbitrary path is never returned.
 
 Music modes use native file/folder pickers and accept only supported audio formats. Selected absolute
 paths are stored in Capri's private local mod manifest; renderer code does not receive filesystem
@@ -199,9 +238,28 @@ upgrade does not silently change an existing user's choice.
   configuration panel you open yourself still appear (and that chat is spoken), while her automatic
   guides stay paused;   the top-right reminder notice continues as well. All other panel dialogue
   resumes when the mode is turned off.
+- Click-through (`clickThrough`) is off by default. When it is on, Electron is asked to ignore mouse
+  events on Capri's overlay with forwarding, so the pointer reaches whatever is under her while she
+  keeps running — unlike Hologram, which is a sleeping, silent recording. The setting is restored
+  when it is turned off, re-applied when her visibility changes and restored at quit, so the pet is
+  not left unclickable by the setting alone. Because her own window cannot be clicked while it is on, the way back is the tray
+  checkbox and the `Ctrl+Alt+T` global shortcut; if another application already owns that shortcut,
+  the tray remains the only way back. It adds no permission and no data flow.
 - Voice effects (pitch, speed, robot, glitch, layers) are validated and stored
   locally in `config.json`; they change the audio graph in the renderer and send
   nothing. The system voice receives pitch and speed only.
+- Voice health is remembered locally in `voice-diagnostics.json` (mode 0600, atomic rename, bounded):
+  how long the last line took to make, how fast the last download went, and the last twenty failures
+  as codes. The panel beside it adds the live picture: which engine is selected and whether it can
+  speak, the device the local Chatterbox server chose, and the size and file count of the caches she
+  created. The file never holds the text of anything she said, an API key, a provider address, or a
+  path outside the folders she made under her own data directory; the live cache measurement walks
+  only those folders (bounded to 4000 files and six levels, never through symlinks). A write failure
+  is swallowed, because her voice must not stop because a note could not be saved. One sentence said
+  over her own voice for 320 ms stops synthesis at once (the pending utterance is dropped, not
+  resumed); a synthesis start that has produced no audio within `TTS_START_TIMEOUT_MS` (15 s) fails
+  visibly and the system voice speaks instead; and a microphone that disappears during a conversation
+  is reported and re-opened explicitly rather than left as a dead stream.
 - Desktop actions are gated by one local guard before any click or typed text is sent. The saved
   `actionProfile` (`locked`, `cautious`, `normal`, `autonomous`, `unlimited`) sets an hourly limit on
   executed actions (`unlimited` removes it); `actionMaxMinutes` caps how long one allowed stretch
@@ -220,12 +278,18 @@ upgrade does not silently change an existing user's choice.
   origin, a short target label, the outcome and a reason code. The journal never contains page
   text, typed values, file contents, API keys, or clipboard data. Reversible actions keep their
   inverse in memory only (at most 20, for five minutes, never written to disk or sent over IPC);
-  the tray's **Undo the last action** runs it and records an `undo` entry. Volume changes and the
-  placement of a window she arranged can be undone; the guard is consulted for typing only when
-  typing is enabled, and a refusal distinguishes a global stop, the locked profile and the hourly
-  limit. Undo is allowed while actions are stopped and does not count toward the hourly limit. The same
-  stop puts back a window held by window possession and refuses a new grab until resume; PC-care
-  jobs keep their own confirmation and are not interrupted mid-run. The guard adds no network request
+  the tray's **Undo the last action** runs it and records an `undo` entry. Volume changes, the
+  placement of a window she arranged, brightness, microphone mute, the default audio output, the
+  Wi-Fi/Bluetooth radios, a window sent to another screen, minimise-all, the light/dark theme, game
+  mode, a startup app and an overwritten saved setup can all be undone; the guard is consulted for
+  typing only when typing is enabled, and a refusal distinguishes a global stop, the locked profile
+  and the hourly limit. Undo is allowed while actions are stopped and does not count toward the
+  hourly limit. The same stop puts back a window held by window possession and refuses a new grab
+  until resume. A long PC-care job now holds a cancel token (`src/main/job-cancel.js`) checked
+  between its bounded steps: the stop ends it there, the job never resumes, the remaining steps are
+  not started, a running `winget` child is killed, and the reply is the shared `stopped` sentence
+  rather than a success. While the guard is stopped, only read-only PC checks still answer; every
+  action that changes the PC is refused. The guard adds no network request
   and does not replace the operating-system permission checks.
 - Application, website, music, and file opening can happen after a direct user request. These
   operations may launch applications or open user-selected content.
@@ -269,6 +333,20 @@ be accessed. A successful purge restarts the application because its configurati
 have been removed. Preferences exported to Markdown omit credential-like keys and selected private
 path fields; review exported files before sharing them.
 
+Screen memory is the one place a picture of the screen is stored, and only when the user asks for one
+from the **Data and privacy** window. The periodic vision flow cannot reach it: the module
+(`src/main/screen-memory.js`) is not called by it. The capture handler verifies the data window, shows
+a native confirmation naming the destination folder and the retention that will apply, then takes one
+frame through the same service vision uses (so macOS Screen Recording applies) with Capri's window
+hidden. The JPEG (≤ 8 MiB, signature checked, written with exclusive creation) goes to
+`<userData>/screen-memory/<uuid>.jpg`, mode 0600 inside a 0700 folder; the index
+(`screen-memory.json`, 0600, atomic) holds only a bounded label, the category, the source, the date and
+the size — never the image bytes. An entry that does not match the expected shape is dropped, a JPEG
+with no valid entry is reported as an orphan the user can delete, and a capture whose index write
+fails is deleted rather than kept invisibly. Captures follow the retention policy (global or a
+`screen` override), are counted by the purge scope check, and their deletion produces the same
+bounded receipt, with relative file names only.
+
 Gaming Mode is a manual preference. It reduces Capri's autonomous activity without scanning running
 processes, terminating applications, injecting code, or changing game settings. It does not provide
 a performance guarantee for every game or desktop environment.
@@ -298,12 +376,23 @@ require user action and applicable system permission. Screen vision and micropho
 disabled until enabled. macOS permission states can remain unknown until a real operation is
 attempted; permission status should not be interpreted as a successful operation until verified.
 
+Closing a media tab is a browser action taken through the same Automation permission and asks for no
+new one; click-through, Hologram, the tray sections, platform-aware labels and keyboard navigation
+add no permission and no data flow. Keyboard use changes no data boundary, and Escape deliberately
+cancels a delete waiting for its second press before it closes a panel or the window.
+
 ## Dependency and release limits
 
 The npm dependency tree is locked by `package-lock.json`, but the project does not configure a
 continuous dependency vulnerability scanner. Downloaded components are not all signed or checksum
 verified. Release signing depends on CI secrets and is not guaranteed for every build. Do not treat
 an unsigned artifact as a signed release.
+
+Interface languages are measured rather than guessed. `scripts/lang-audit.js`
+(`npm run lang:audit`) is a read-only tool: it counts the localised strings in the tables and call
+sites and reports the gaps between French, English and Russian. It currently reports 2140 strings,
+writes nothing to the repository and adds no interface language, so a new language remains a
+deliberate, measured decision.
 
 ## Reporting a security issue
 

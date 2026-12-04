@@ -605,3 +605,70 @@ test('the first real chat stream chunk informs the satellite wait manager immedi
   chat.onDelta(76, 'ancienne réponse');
   assert.equal(events.length, 2, 'late chunks from a stopped turn are ignored');
 });
+
+test('her game command profiles start, move, reset and stop a game', async () => {
+  const { Chat } = await load('chat.js');
+  const chat = Object.assign(Object.create(Chat.prototype), { brain: { lang: 'fr' }, gameCommands: {} });
+  assert.deepEqual(chat.gameAsked('morpion'), { kind: 'localGame', game: 'tic-tac-toe' });
+  assert.deepEqual(chat.gameAsked('case 5'), { kind: 'ticTacToeMove', cell: 5 });
+  assert.deepEqual(chat.gameAsked('colonne 3'), { kind: 'connect4Move', column: 3 });
+  assert.deepEqual(chat.gameAsked('nouvelle partie de morpion'), { kind: 'localGameCommand', game: 'tic-tac-toe', action: 'reset' });
+  assert.deepEqual(chat.gameAsked('abandonne les échecs'), { kind: 'localGameCommand', game: 'chess', action: 'stop' });
+  assert.deepEqual(chat.gameAsked('2048'), { kind: 'localGame', game: '2048' });
+  // what you added is read before the built-in phrases
+  chat.gameCommands = { '2048': { start: ['mon puzzle'] } };
+  assert.deepEqual(chat.gameAsked('mon puzzle'), { kind: 'localGame', game: '2048' });
+  // a phrase inside a sentence is a sentence, not a command
+  assert.equal(chat.gameAsked('joue au morpion tous les jours'), null);
+  assert.equal(chat.gameAsked('explique-moi les règles des échecs'), null);
+  // and the plain request path reads the profile before its fixed game wordings
+  const plain = Object.assign(Object.create(Chat.prototype), {
+    hands: null, askedToClose: () => null, mediaAsked: Chat.prototype.mediaAsked,
+    life: { media: { playing: false } }, brain: { lang: 'fr' },
+    gameCommands: { 'tic-tac-toe': { start: ['on fait une partie de morpion'] } },
+  });
+  assert.deepEqual(plain.asked('On fait une partie de morpion ?'), { kind: 'localGame', game: 'tic-tac-toe' });
+});
+
+test('the game profile handlers open, play a cell, reset and stop through her host', async () => {
+  const { Chat } = await load('chat.js');
+  const run = (asked, host) => Chat.prototype.doNow.call({ t: {}, brain: { lang: 'fr', custom: {} }, host }, asked);
+  const opened = [];
+  assert.deepEqual(
+    await run({ kind: 'localGame', game: 'tic-tac-toe' }, { openLocalGame: async (id) => { opened.push(id); return { ok: true }; } }).then((r) => r.face),
+    'smug',
+  );
+  assert.deepEqual(opened, ['tic-tac-toe']);
+  assert.deepEqual(
+    await run({ kind: 'localGame', game: 'tic-tac-toe' }, { openLocalGame: async () => ({ ok: false, error: 'Jeu inconnu.' }) }),
+    { line: 'Jeu inconnu.', face: 'aside' },
+  );
+  const cells = [];
+  const played = await run({ kind: 'ticTacToeMove', cell: 4 }, { ticTacToeMove: async (cell) => { cells.push(cell); return { ok: true }; } });
+  assert.deepEqual(cells, [4]);
+  assert.match(played.line, /case 4/);
+  assert.deepEqual(
+    await run({ kind: 'ticTacToeMove', cell: 4 }, { ticTacToeMove: async () => ({ ok: false, error: 'taken' }) }),
+    { line: 'La case 4 est déjà prise.', face: 'aside' },
+  );
+  assert.deepEqual(
+    await run({ kind: 'ticTacToeMove', cell: 12 }, { ticTacToeMove: async () => ({ ok: false, error: 'bad-cell' }) }),
+    { line: 'Les cases vont de 1 à 9.', face: 'aside' },
+  );
+  const commands = [];
+  const reset = await run({ kind: 'localGameCommand', game: 'connect-four', action: 'reset' }, { localGameCommand: async (game, action) => { commands.push([game, action]); return { ok: true }; } });
+  assert.deepEqual(commands, [['connect-four', 'reset']]);
+  assert.match(reset.line, /table est nette/);
+  const stopped = await run({ kind: 'localGameCommand', game: 'chess', action: 'stop' }, { localGameCommand: async (game, action) => { commands.push([game, action]); return { ok: true }; } });
+  assert.deepEqual(commands.at(-1), ['chess', 'stop']);
+  assert.match(stopped.line, /abandonné/);
+  // a game that is not open is said in her words, not with the wire code
+  assert.deepEqual(
+    await run({ kind: 'localGameCommand', game: 'chess', action: 'reset' }, { localGameCommand: async () => ({ ok: false, error: 'not-open' }) }),
+    { line: 'Cette partie n’est pas ouverte. Demande-moi de la commencer d’abord.', face: 'aside' },
+  );
+  assert.deepEqual(
+    await run({ kind: 'localGameCommand', game: 'chess', action: 'reset' }, { localGameCommand: async () => ({ ok: false, error: 'broken' }) }),
+    { line: 'broken', face: 'aside' },
+  );
+});

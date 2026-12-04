@@ -263,6 +263,59 @@ function sha256(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
+// What a mod looks like, for the Mods tab: never a path, never markup. A palette gives its two
+// effect colours and its hue; an accessory gives the image the renderer may load (its embedded PNG
+// data URL, or the HTTPS address it was created from) and the layout already in sprite pixels, so
+// the preview draws the same placement as the overlay. A music mode gives its track count.
+function safeLayoutNumber(value, fallback, min, max) {
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+}
+
+function modPreview(mod) {
+  if (!mod || mod.problem) return null;
+  if (mod.kind === 'palette') {
+    const fx = mod.palette && typeof mod.palette.fx === 'object' && !Array.isArray(mod.palette.fx) ? mod.palette.fx : {};
+    return {
+      kind: 'palette',
+      colors: {
+        primary: HEX.test(String(fx.red || '')) ? String(fx.red).toLowerCase() : '#ff2152',
+        secondary: HEX.test(String(fx.violet || '')) ? String(fx.violet).toLowerCase() : '#7b3dff',
+      },
+      hue: safeLayoutNumber(mod.palette?.hue, 0.968, 0, 1),
+    };
+  }
+  if (mod.kind === 'appearance') {
+    const appearance = mod.appearance && typeof mod.appearance === 'object' ? mod.appearance : {};
+    const embedded = typeof appearance.data === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(appearance.data)
+      && appearance.data.length <= MAX_ACCESSORY_SIZE * 2
+      ? appearance.data
+      : '';
+    let remote = '';
+    if (!embedded && typeof appearance.src === 'string') {
+      try {
+        const url = new URL(appearance.src);
+        if (url.protocol === 'https:' && url.hostname && !url.username && !url.password) remote = url.href;
+      } catch {}
+    }
+    return {
+      kind: 'accessory',
+      image: embedded || remote,
+      remoteHost: remote ? new URL(remote).host : '',
+      layout: {
+        x: safeLayoutNumber(appearance.x, 118, -200, 400),
+        y: safeLayoutNumber(appearance.y, 20, -200, 384),
+        width: safeLayoutNumber(appearance.width, 120, 8, 320),
+        height: safeLayoutNumber(appearance.height, 70, 8, 320),
+        anchor: appearance.anchor === 'top-left' ? 'top-left' : 'center',
+      },
+    };
+  }
+  if (mod.kind === 'music') {
+    return { kind: 'music', trackCount: mod.music?.tracks?.length || 0 };
+  }
+  return null;
+}
+
 function resolveRelativeAccessory(sourceFile, source, fsx) {
   const parts = source.slice(2).split('/');
   const sourceDirectory = path.dirname(path.resolve(sourceFile));
@@ -420,6 +473,7 @@ function createDataMods({ userData, platform = process.platform, fsx = fs, homeD
           sourceMissing,
           enabled: state.enabled === true && !sourceMissing,
           hash: sha256(file),
+          preview: modPreview(mod),
           music: mod.music,
           trackCount: mod.music?.tracks?.length || 0,
           palette: mod.palette,
@@ -971,4 +1025,4 @@ function createDataMods({ userData, platform = process.platform, fsx = fs, homeD
   return { dir, list, findDuplicate, import: importMod, importMusicFolder, importMusicFile, createPaletteMode, createAccessoryMode, createAccessoryUrlMode, createMusicUrlMode, setEnabled, update, history, restore, exportMod, active, musicLibrary, musicSourceForId, uninstall, validate: validateMod };
 }
 
-module.exports = { FORMAT, createDataMods, validateMod, parseModJson };
+module.exports = { FORMAT, createDataMods, modPreview, validateMod, parseModJson };

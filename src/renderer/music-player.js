@@ -28,6 +28,7 @@ const toggleButton = el('toggle');
 const heartButton = el('heart');
 const loopButton = el('loop');
 const libraryButton = el('library');
+const tabButton = el('close-tab');
 
 audio.referrerPolicy = 'no-referrer';
 
@@ -383,6 +384,20 @@ function render() {
     : `${activeSession.app || 'Ce lecteur'} ne permet pas la lecture en boucle depuis Capri`;
   loopButton.setAttribute('aria-label', loopButton.title);
   stage.classList.toggle('is-playing', playing);
+  // Closing the tab that plays the track is offered only for a web reader, and only where the
+  // system can prove the tab went away; otherwise the button explains why it stays inert.
+  const webReader = Boolean(activeSession && activeSession.browser && !isLocalPlayback());
+  // (the card always has this button; a minimal document may not)
+  if (tabButton) {
+    tabButton.hidden = !webReader;
+    if (webReader) {
+      tabButton.disabled = activeSession.canClose !== true;
+      tabButton.title = activeSession.canClose === true
+        ? `Fermer l’onglet ${activeSession.app || 'du navigateur'} qui joue cette piste`
+        : (activeSession.closeCapability?.reason || 'Cet onglet ne peut pas être fermé et vérifié depuis Capri');
+      tabButton.setAttribute('aria-label', tabButton.title);
+    }
+  }
   renderHeart();
   renderProgress();
 }
@@ -559,7 +574,7 @@ function startProgressPolling() {
 
 /* --------------------------------------------------------- sounds panel */
 
-function sourceRow({ label, sublabel, action, quiet, disabled, current }) {
+function sourceRow({ label, sublabel, action, actions = [], quiet, disabled, current }) {
   const row = document.createElement('div');
   row.className = `sources__row${current ? ' is-current' : ''}`;
   const text = document.createElement('span');
@@ -570,16 +585,39 @@ function sourceRow({ label, sublabel, action, quiet, disabled, current }) {
   small.textContent = sublabel || '';
   text.append(strong, small);
   row.append(text);
-  if (action) {
+  const buttons = action ? [action, ...actions] : actions;
+  for (const item of buttons) {
+    if (!item) continue;
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = quiet ? 'is-quiet' : '';
-    button.textContent = action.label;
-    button.disabled = Boolean(disabled);
-    button.addEventListener('click', action.run);
+    button.className = item.danger ? 'is-danger' : (quiet ? 'is-quiet' : '');
+    button.textContent = item.label;
+    button.disabled = Boolean(item.disabled ?? disabled);
+    if (item.title) button.title = item.title;
+    button.addEventListener('click', item.run);
     row.append(button);
   }
   return row;
+}
+
+// Closes the one browser tab that plays the track, through the adapter that re-reads the tab list
+// before answering. A refusal is shown in Capri's own words, never as a success.
+async function closeMediaTab(session) {
+  if (!session?.browser) return false;
+  if (session.canClose !== true) {
+    notify(session.closeCapability?.reason || 'Cet onglet ne peut pas être fermé et vérifié depuis Capri.');
+    return false;
+  }
+  const result = await host?.musicPlayerCloseTab?.({
+    url: session.url, browser: session.browserName || '', app: session.app || '', service: session.service || '',
+  });
+  if (!result?.ok) {
+    notify(result?.error || 'L’onglet n’a pas pu être fermé.');
+    return false;
+  }
+  notify(`Onglet fermé : ${session.title || 'la piste'} s’arrête.`, 3600);
+  setTimeout(() => detectSessions().catch(() => {}), 400);
+  return true;
 }
 
 function renderSources(sessions = null, error = '') {
@@ -631,6 +669,7 @@ function renderSources(sessions = null, error = '') {
     const state = session.status === 'playing' ? 'en lecture' : session.status === 'paused' ? 'en pause' : session.status;
     // The service the listener used last is named, so the choice is not silently forgotten.
     const lastUsed = Boolean(remembered && remembered.service !== 'local' && cleanServiceName(session.service) === remembered.service);
+    const webReader = session.browser === true && Boolean(session.url);
     externalSources.append(sourceRow({
       label: session.title || 'Titre indisponible',
       sublabel: [session.artist, session.app || session.service, state, lastUsed ? 'Dernier service utilisé' : '', session.note].filter(Boolean).join(' · '),
@@ -643,6 +682,17 @@ function renderSources(sessions = null, error = '') {
           setSourcesOpen(false);
         },
       },
+      // A desktop application has no tab to close: the button only appears for a browser reader,
+      // disabled with the adapter's own sentence when this system cannot verify the close.
+      actions: webReader ? [{
+        label: 'Fermer l’onglet',
+        danger: true,
+        disabled: session.canClose !== true,
+        title: session.canClose === true
+          ? `Fermer l’onglet ${session.app || 'du navigateur'} qui joue cette piste`
+          : (session.closeCapability?.reason || 'Fermeture non vérifiable sur ce système'),
+        run: () => { void closeMediaTab(session); },
+      }] : [],
     }));
   }
 }
@@ -694,6 +744,7 @@ async function stepLocal(direction) {
 }
 
 toggleButton.addEventListener('click', togglePlayback);
+tabButton?.addEventListener('click', () => { void closeMediaTab(activeSession); });
 
 el('previous').addEventListener('click', async () => {
   if (isLocalPlayback() || (currentLocal && !activeSession)) {

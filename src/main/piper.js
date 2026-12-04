@@ -109,6 +109,14 @@ class Piper extends EventEmitter {
     this.outDir = '';
     this.idleTimer = null;
     this.chain = Promise.resolve();
+    this.diagnostics = null; // voice-diagnostics.js, when her voice is watched (main.js hands it over)
+  }
+
+  // What she downloads is timed here: how many bytes, in how long, so a slow voice install says so
+  // in her voice diagnostics instead of looking like a stall.
+  setDiagnostics(diagnostics) {
+    this.diagnostics = diagnostics && typeof diagnostics === 'object' ? diagnostics : null;
+    return this.diagnostics;
   }
 
   status() {
@@ -171,7 +179,16 @@ class Piper extends EventEmitter {
     if (!asset) throw new Error(`Piper has no program for ${this.platform} ${this.arch}`);
     const dir = this.defaultDir();
     const file = path.join(dir, asset);
-    await download(`${this.release}/${asset}`, file, { onProgress, signal, fetchFn: this.fetchFn });
+    const startedAt = Date.now();
+    let bytes = 0;
+    await download(`${this.release}/${asset}`, file, {
+      signal, fetchFn: this.fetchFn,
+      onProgress: (progress) => {
+        bytes = Math.max(bytes, Number(progress?.total) || 0);
+        onProgress?.(progress);
+      },
+    });
+    this.diagnostics?.recordDownload?.({ engine: 'piper', what: 'program', bytes, ms: Date.now() - startedAt });
     await extract(file, dir);
     fs.rmSync(file, { force: true });
     const loc = this.locate({});
@@ -196,6 +213,7 @@ class Piper extends EventEmitter {
     if (!voice) throw new Error(`the voice library has no voice for "${lang}"`);
     const total = voice.files.reduce((n, f) => n + f.bytes, 0);
     let before = 0;
+    const startedAt = Date.now();
     for (const f of voice.files) {
       const dest = path.join(base, path.basename(f.path));
       await download(`${library}/${f.path}`, dest, {
@@ -204,6 +222,7 @@ class Piper extends EventEmitter {
       });
       before += f.bytes;
     }
+    this.diagnostics?.recordDownload?.({ engine: 'piper', what: 'voice', bytes: total, ms: Date.now() - startedAt });
     return { key: voice.key, onnx: path.join(base, `${voice.key}.onnx`) };
   }
 

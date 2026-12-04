@@ -2,6 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('dataTools', Object.freeze({
   inventory: () => ipcRenderer.invoke('data-tools:inventory'),
+  captureScreen: (label = '') => ipcRenderer.invoke('data-tools:capture-screen', { label: String(label || '').slice(0, 120) }),
   chooseVault: () => ipcRenderer.invoke('data-tools:choose-vault'),
   importMarkdown: (names) => ipcRenderer.invoke('data-tools:import', { names: Array.isArray(names) ? names : [] }),
   exportMarkdown: (selected) => ipcRenderer.invoke('data-tools:export', Array.isArray(selected) ? selected : []),

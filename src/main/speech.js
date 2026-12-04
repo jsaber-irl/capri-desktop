@@ -24,9 +24,24 @@ const cache = new Map();
 
 const TIMEOUT_MS = 20000;
 
-// `text` spoken by `service` ({ provider, voice, url } from her config, `key` for it): the audio as
-// a Buffer, or throws with what went wrong, in a few words.
-async function synthesize(text, { provider, voice, url }, key = '') {
+// `text` spoken by `service` ({ provider, voice, url } from her config, `key` for it, `diagnostics`
+// from voice-diagnostics.js when the caller wants the timing kept): the audio as a Buffer, or throws
+// with what went wrong, in a few words.
+async function synthesize(text, { provider, voice, url }, key = '', { diagnostics = null } = {}) {
+  const startedAt = Date.now();
+  const engine = provider === 'local' ? 'custom' : String(provider || '');
+  try {
+    const audio = await generate(text, { provider, voice, url }, key);
+    diagnostics?.recordAttempt?.({ engine, ms: Date.now() - startedAt, ok: true, chars: String(text || '').trim().length });
+    return audio;
+  } catch (err) {
+    const code = err?.code === 'nokey' ? 'nokey' : err?.name === 'TimeoutError' || err?.name === 'AbortError' ? 'timeout' : 'unknown';
+    diagnostics?.recordAttempt?.({ engine, ms: Date.now() - startedAt, ok: false, code });
+    throw err;
+  }
+}
+
+async function generate(text, { provider, voice, url }, key = '') {
   const s = SERVICES[provider];
   if (!s) throw new Error('no voice service');
   const input = String(text).trim().slice(0, 600);

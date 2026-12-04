@@ -5,7 +5,7 @@
   "version": "11.1",
   "description": "A blue appearance palette.",
   "platforms": ["win32", "darwin", "linux"],
-  "kind": "colours",
+  "kind": "palette",
   "permissions": ["appearance"],
   "palette": {
     "hue": 0.55,

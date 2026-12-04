@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('prepare', {
   choose: (what) => ipcRenderer.invoke('prepare:choose', what),
   open: (url) => ipcRenderer.send('prepare:open', String(url)),
   profile: (id) => ipcRenderer.invoke('prepare:profile', String(id)),
+  // the short voice screen of the first run: 'local', 'own', 'cloud' or 'advanced'
+  voice: (id) => ipcRenderer.invoke('prepare:voice', String(id)),
   rescan: () => ipcRenderer.invoke('prepare:rescan'),
   openAi: () => ipcRenderer.send('prepare:openAi'),
   report: () => ipcRenderer.invoke('prepare:report'),

@@ -61,14 +61,18 @@ test('normal farewell completion cancels the fallback and quits exactly once', (
   assert.equal(flow.finish(), false);
 });
 
-test('localized farewell menu item follows a separator and immediately precedes Quit', () => {
+test('localized farewell menu item closes the menu, immediately before Quit', () => {
   for (const lang of LANGS) assert.ok(TRAY[lang].farewell);
   assert.equal(TRAY.fr.farewell, 'Dire au revoir à Capri');
   const main = fs.readFileSync(path.join(__dirname, '../src/main/main.js'), 'utf8');
-  const separator = main.indexOf("{ type: 'separator' },\n    { label: t.farewell");
-  const farewell = main.indexOf("{ label: t.farewell, click: () => { if (!config.load().visible) toggleVisible(true); farewell.start(); } }");
-  const quit = main.indexOf("{ label: t.quit, click: () => app.quit() }");
-  assert.ok(separator >= 0 && separator < farewell && farewell < quit, 'separator, farewell, quit order');
+  // The menu is six sections now: how she says goodbye and how she quits are the last block,
+  // after the sections and after Help.
+  const footer = main.indexOf('const footerItems = [');
+  const help = main.indexOf('{ label: t.help,', footer);
+  const farewell = main.indexOf("{ label: t.farewell, click: () => { if (!config.load().visible) toggleVisible(true); farewell.start(); } }", footer);
+  const quit = main.indexOf("{ label: t.quit, click: () => app.quit() }", footer);
+  assert.ok(footer >= 0 && help >= 0 && help < farewell && farewell < quit, 'help, farewell, quit order in the footer');
+  assert.match(main, /footer: footerItems/, 'the footer is the last block the tray template gets');
   assert.match(main, /farewell\.finish\(\)/);
   const renderer = fs.readFileSync(path.join(__dirname, '../src/renderer/js/app.js'), 'utf8');
   const command = renderer.indexOf("case 'farewell':");

@@ -13,6 +13,7 @@ import { lifeLines } from './lines-life.js';
 import { FORGET_ME } from './bond.js';
 import { parseReminder, parseCancel, parseWhen, clock } from './reminders.mjs';
 import '../music-library.js';
+import '../games/commands.js'; // her game command profiles (defaults + yours), read below
 
 const LOCAL_MUSIC = globalThis.CapriMusicLibrary || [];
 const normalizeTrackText = (value) => String(value || '')
@@ -861,6 +862,30 @@ export class Chat {
     return fmt(this.t.notInstalled, { app: requested });
   }
 
+  // What a local game's command profile makes of your message: the phrases of that game (yours
+  // first, then her built-in ones in the three languages she speaks). A phrase is matched against
+  // the whole message, so an ordinary sentence about a game still goes to her model.
+  gameAsked(text) {
+    const profiles = globalThis.GameCommands;
+    if (!profiles) return null;
+    const parsed = profiles.parseGameCommand(this.gameCommands, text, this.brain?.lang || 'fr');
+    if (!parsed) return null;
+    if (parsed.action === 'move') {
+      // The two kinds her chat already had, so a column or a cell is played the same way whoever
+      // asked for it. A number off the board is reported by the game window, not guessed here.
+      return parsed.game === 'connect-four'
+        ? { kind: 'connect4Move', column: parsed.number }
+        : { kind: 'ticTacToeMove', cell: parsed.number };
+    }
+    if (parsed.action === 'start') {
+      if (parsed.game === 'chess') return { kind: 'chess' };
+      if (parsed.game === 'connect-four') return { kind: 'connect4' };
+      if (parsed.game === 'rock-paper-scissors') return { kind: 'rockPaperScissors' };
+      return { kind: 'localGame', game: parsed.game };
+    }
+    return { kind: 'localGameCommand', game: parsed.game, action: parsed.action };
+  }
+
   // What you asked plainly, read off your message (one request, no "and"):
   // { kind: 'media', action } | { kind: 'music', song } | { kind: 'close', name } | { kind: 'open', text }
   // | { kind: 'youtube', song } | { kind: 'findFiles', query } | { kind: 'openSystemFolder', name }
@@ -915,6 +940,10 @@ export class Chat {
     if (reminder) return { kind: 'reminder', ...reminder };
     const pc = (this.askedPc || Chat.prototype.askedPc).call(this, text, count);
     if (pc) return pc;
+    // Her game command profiles come before the fixed game wordings below: what you named a game,
+    // a move, a reset or a stop in her settings is what she reads first.
+    const game = (this.gameAsked || Chat.prototype.gameAsked).call(this, text);
+    if (game) return game;
     if (FORGET_ME.test(text)) return { kind: 'forgetMe' };
     if (LATEST_VIDEO_ASK.test(text) && /youtube/i.test(text)) {
       const browserMatch = /\b(?:dans|depuis|in)\s+(safari|firefox|chrome)\b/i.exec(text);
@@ -1130,9 +1159,10 @@ export class Chat {
       const fr = this.brain.lang === 'fr';
       const run = (request) => this.host.pcDo?.(request);
       const failed = fr ? 'Je n’ai pas pu effectuer cette action sur ce système.' : 'I could not perform that action on this system.';
-      // One shared refusal vocabulary (src/main/refusals.js): an action with no adapter here says
-      // so in her own words, instead of reading as a success or a silent failure.
-      const refused = (result) => !result || result?.code === 'unsupported-platform';
+      // One shared refusal vocabulary (src/main/refusals.js): an action with no adapter here, a
+      // user who stopped her actions, or a system helper that did not answer says so in her own
+      // words, instead of reading as a success or a silent failure.
+      const refused = (result) => !result || result?.ok === false || result?.code === 'unsupported-platform';
       const refusalLine = (result) => (typeof result?.message === 'string' ? result.message : failed);
       if (asked.what === 'power') {
         if (asked.power === 'cancel') {
@@ -1217,6 +1247,43 @@ export class Chat {
       this.bond?.forget();
       return { line: pick(lifeLines(this.brain.lang).bond.forgot), face: 'aside' };
     }
+    if (asked.kind === 'localGame') {
+      const result = await this.host.openLocalGame?.(asked.game);
+      const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
+      if (!result?.ok) return { line: result?.error || (fr ? 'Je n’ai pas pu ouvrir cette partie.' : ru ? 'Не удалось открыть эту игру.' : 'I could not open that game.'), face: 'aside' };
+      return { line: fr ? 'La table est prête. Bonne partie !' : ru ? 'Стол готов. Хорошей игры!' : 'The table is ready. Have fun!', face: 'smug' };
+    }
+    if (asked.kind === 'ticTacToeMove') {
+      const result = await this.host.ticTacToeMove?.(asked.cell);
+      const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
+      if (result?.ok) return { line: fr ? `Croix posée en case ${asked.cell}.` : ru ? `Крестик поставлен в клетку ${asked.cell}.` : `Cross placed in square ${asked.cell}.`, face: 'smug' };
+      const lines = {
+        'not-open': fr ? 'Le morpion n’est pas ouvert. Demande-moi d’y jouer d’abord.' : ru ? 'Крестики-нолики не открыты. Сначала попроси меня начать игру.' : 'Tic-tac-toe is not open. Ask me to start a game first.',
+        'bad-cell': fr ? 'Les cases vont de 1 à 9.' : ru ? 'Клетки нумеруются от 1 до 9.' : 'Squares run from 1 to 9.',
+        taken: fr ? `La case ${asked.cell} est déjà prise.` : ru ? `Клетка ${asked.cell} уже занята.` : `Square ${asked.cell} is taken.`,
+        thinking: fr ? 'Attends, je réfléchis encore à mon coup…' : ru ? 'Подожди, я ещё думаю над своим ходом…' : 'Wait, I’m still thinking about my move…',
+        over: fr ? 'La partie est terminée. Demande-moi une nouvelle partie.' : ru ? 'Партия окончена. Попроси меня начать новую.' : 'The game is over. Ask me for a new game.',
+      };
+      return { line: lines[result?.error] || (fr ? 'Je n’ai pas pu jouer cette case.' : ru ? 'Не удалось поставить крестик.' : 'I could not play that square.'), face: 'aside' };
+    }
+    if (asked.kind === 'localGameCommand') {
+      const reset = asked.action === 'reset';
+      const game = asked.game === 'chess' ? 'chess' : asked.game;
+      const result = await this.host.localGameCommand?.(game, reset ? 'reset' : 'stop');
+      const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
+      if (!result?.ok) {
+        const closed = fr ? 'Cette partie n’est pas ouverte. Demande-moi de la commencer d’abord.' : ru ? 'Эта игра не открыта. Сначала попроси меня её начать.' : 'That game is not open. Ask me to start it first.';
+        const failed = reset
+          ? (fr ? 'Je n’ai pas pu recommencer cette partie.' : ru ? 'Не удалось начать игру заново.' : 'I could not start that game over.')
+          : (fr ? 'Je n’ai pas pu arrêter cette partie.' : ru ? 'Не удалось остановить эту игру.' : 'I could not stop that game.');
+        return { line: result?.error === 'not-open' ? closed : (result?.error || failed), face: 'aside' };
+      }
+      return reset
+        ? { line: fr ? 'Nouvelle partie : la table est nette.' : ru ? 'Новая партия: стол чист.' : 'New game: clean board.', face: 'smug' }
+        : { line: asked.game === 'chess'
+          ? (fr ? 'J’ai abandonné la partie. Une revanche quand tu veux.' : ru ? 'Я сдалась. Реванш — когда захочешь.' : 'I resigned. A rematch whenever you like.')
+          : (fr ? 'Partie arrêtée.' : ru ? 'Игра остановлена.' : 'Game stopped.'), face: 'aside' };
+    }
     if (asked.kind === 'chess') {
       const result = await this.host.chessStart?.();
       const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
@@ -1230,6 +1297,7 @@ export class Chat {
       if (result?.ok) return { line: fr ? `Jeton lâché en colonne ${asked.column}.` : ru ? `Фишка брошена в столбец ${asked.column}.` : `Token dropped in column ${asked.column}.`, face: 'smug' };
       const lines = {
         'not-open': fr ? 'La grille de Puissance 4 n’est pas ouverte. Demande-moi d’y jouer d’abord.' : ru ? 'Сетка «Четыре в ряд» не открыта. Сначала попроси меня начать игру.' : 'The Connect Four grid is not open. Ask me to start a game first.',
+        'bad-column': fr ? 'Les colonnes vont de 1 à 7.' : ru ? 'Столбцы нумеруются от 1 до 7.' : 'Columns run from 1 to 7.',
         full: fr ? `La colonne ${asked.column} est pleine.` : ru ? `Столбец ${asked.column} уже заполнен.` : `Column ${asked.column} is full.`,
         thinking: fr ? 'Attends, je réfléchis encore à mon coup…' : ru ? 'Подожди, я ещё думаю над своим ходом…' : 'Wait, I’m still thinking about my move…',
         over: fr ? 'La partie est terminée. Demande-moi une nouvelle partie.' : ru ? 'Партия окончена. Попроси меня начать новую.' : 'The game is over. Ask me for a new game.',
@@ -1488,8 +1556,13 @@ export class Chat {
             this.panel.setActions([]);
             if (id !== 'yes') return;
             const result = await this.host.pcDo?.({ action: 'power', what: power, seconds });
-            if (!result) {
-              this.addLine(answer, this.brain.lang === 'fr' ? 'L’opération a échoué.' : 'The operation failed.', 'aside');
+            // A refusal (actions stopped, no adapter, the helper refused) is never announced as a
+            // scheduled shutdown: it says the rule in her own words.
+            if (!result || result.ok === false) {
+              const why = typeof result?.message === 'string'
+                ? result.message
+                : this.brain.lang === 'fr' ? 'L’opération a échoué.' : 'The operation failed.';
+              this.addLine(answer, why, 'aside');
               return;
             }
             if (seconds > 30) this.startPcCountdown(Date.now() + seconds * 1000, pc.powerVerb?.[power] || power);

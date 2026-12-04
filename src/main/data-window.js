@@ -16,6 +16,28 @@ function createDataWindow({ BrowserWindow, ipcMain, dialog, preload, protocolUrl
     win.loadURL(protocolUrl);
   };
   ipcMain.handle('data-tools:inventory', (event) => authorized(event, () => ({ ok: true, categories: tools.inventory(), userData: app.getPath('userData') })));
+  // One screenshot, only on this explicit request, kept in screen memory. The confirmation names
+  // the folder and the retention before anything is captured; a refusal takes no picture.
+  ipcMain.handle('data-tools:capture-screen', async (event, request = {}) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    if (typeof tools.captureScreen !== 'function') return { ok: false, error: 'La mémoire d’écran n’est pas disponible.' };
+    const info = typeof tools.screenInfo === 'function' ? tools.screenInfo() : null;
+    if (!info) return { ok: false, error: 'La mémoire d’écran n’est pas disponible.' };
+    const label = typeof request?.label === 'string' ? request.label.slice(0, 120) : '';
+    const retention = Number(info.retentionDays) > 0
+      ? `Suppression automatique après ${Number(info.retentionDays)} jour(s).`
+      : 'Conservée jusqu’à suppression manuelle.';
+    const answer = await dialog.showMessageBox(win, {
+      type: 'question',
+      buttons: ['Annuler', 'Capturer'],
+      defaultId: 0,
+      cancelId: 0,
+      message: 'Enregistrer une capture de votre écran dans la mémoire locale ?',
+      detail: `Une seule image sera enregistrée dans ${info.dir}, lisible et supprimable depuis cette fenêtre. ${retention} Rien n’est envoyé à un fournisseur.`,
+    });
+    if (answer.response !== 1) return { ok: false, canceled: true };
+    return tools.captureScreen({ label });
+  });
   ipcMain.handle('data-tools:choose-vault', async (event) => {
     if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
     const result = await dialog.showOpenDialog(win, { title: 'Choisir un coffre Obsidian ou dossier Markdown', properties: ['openDirectory', 'createDirectory'] });
@@ -36,7 +58,7 @@ function createDataWindow({ BrowserWindow, ipcMain, dialog, preload, protocolUrl
   });
   ipcMain.handle('data-tools:clear-category', async (event, category) => {
     if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
-    const allowed = ['conversations', 'structured-memory', 'bond', 'reminders', 'preferences'];
+    const allowed = ['conversations', 'structured-memory', 'screen-memory', 'bond', 'reminders', 'preferences'];
     if (!allowed.includes(String(category))) return { ok: false, error: 'Catégorie inconnue.' };
     const answer = await dialog.showMessageBox(win, { type: 'warning', buttons: ['Annuler', 'Supprimer'], defaultId: 0, cancelId: 0, message: `Supprimer les données « ${category} » ?`, detail: 'La suppression sera vérifiée sur le stockage local de Capri.' });
     if (answer.response !== 1) return { ok: false, canceled: true };
@@ -44,7 +66,7 @@ function createDataWindow({ BrowserWindow, ipcMain, dialog, preload, protocolUrl
   });
   ipcMain.handle('data-tools:delete-entry', (event, category, id) => {
     if(!owns(event))return {ok:false,error:'Accès refusé.'};
-    if(!['conversations','structured-memory','bond','reminders'].includes(String(category)))return {ok:false,error:'Catégorie inconnue.'};
+    if(!['conversations','structured-memory','screen-memory','bond','reminders'].includes(String(category)))return {ok:false,error:'Catégorie inconnue.'};
     return tools.deleteEntry(String(category),String(id).slice(0,100));
   });
   ipcMain.handle('data-tools:preview-retention', (event, request = {}) => owns(event)

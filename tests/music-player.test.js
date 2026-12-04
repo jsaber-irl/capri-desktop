@@ -232,6 +232,57 @@ test('an active music mode is included in the player catalog and can receive a r
   assert.deepEqual(await playback, { ok: true, title: custom.title });
 });
 
+test('closing the music tab is forwarded to the verified adapter, and nothing else is', async () => {
+  const handlers = new Map();
+  const ipcMain = { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn) };
+  class FakeWindow extends EventEmitter {
+    constructor() {
+      super(); this.dead = false; this.webContents = { mainFrame: {}, send() {}, on() {}, once() {} };
+      FakeWindow.last = this;
+    }
+    isDestroyed() { return this.dead; }
+    removeMenu() {}
+    loadURL() {}
+    show() {}
+    focus() {}
+    close() { this.dead = true; this.emit('closed'); }
+  }
+  const asked = [];
+  const player = createMusicPlayer({
+    BrowserWindow: FakeWindow, ipcMain, preload: '', protocolUrl: 'capri://music', playTrack: () => {}, media: async () => ({ ok: true }), listMedia: async () => [],
+    closeMediaTab: async (request) => { asked.push(request); return { ok: true, status: 'closed', browser: 'chrome' }; },
+  });
+  player.show();
+  const owner = { sender: FakeWindow.last.webContents, senderFrame: FakeWindow.last.webContents.mainFrame };
+  const closeTab = handlers.get('music-player:close-tab');
+
+  assert.deepEqual(await closeTab({ sender: {} }, { url: 'https://music.youtube.com/watch?v=1' }), { ok: false, error: 'Accès refusé.' });
+  const stranger = await closeTab(owner, { url: 'https://example.com/page' });
+  assert.equal(stranger.ok, false);
+  assert.equal(stranger.status, 'invalid_target', 'only an allowlisted music address may travel');
+  assert.equal(asked.length, 0);
+  const missing = await closeTab(owner, {});
+  assert.equal(missing.status, 'invalid_target');
+
+  const closed = await closeTab(owner, {
+    url: 'https://music.youtube.com/watch?v=1', browser: 'Google Chrome', app: 'Google Chrome', service: 'youtube',
+  });
+  assert.deepEqual(closed, { ok: true, status: 'closed', browser: 'chrome', url: 'https://music.youtube.com/watch?v=1' });
+  assert.deepEqual(asked[0], { browser: 'Google Chrome', app: 'Google Chrome', url: 'https://music.youtube.com/watch?v=1' });
+
+  const refusing = createMusicPlayer({
+    BrowserWindow: FakeWindow, ipcMain: { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn) }, preload: '', protocolUrl: 'capri://music',
+    playTrack: () => {}, media: async () => ({ ok: true }), listMedia: async () => [],
+    closeMediaTab: async () => ({ ok: false, status: 'not_closed', reason: 'Le navigateur n’a pas confirmé que l’onglet a disparu.' }),
+  });
+  refusing.show();
+  const second = { sender: FakeWindow.last.webContents, senderFrame: FakeWindow.last.webContents.mainFrame };
+  const refused = await handlers.get('music-player:close-tab')(second, { url: 'https://open.spotify.com/track/1', app: 'Safari' });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.status, 'not_closed');
+  assert.match(refused.error, /n’a pas confirmé/u);
+});
+
 /* ------------------------------------------------------------ player document */
 
 const fs = require('node:fs');
@@ -284,7 +335,7 @@ function makeElement(id) {
 
 // A player document in a throwaway context: the same script the window runs, a fake DOM and a
 // writable localStorage that records every write to the remembered-session record.
-function openPlayer({ memory = null, sessions = [], catalog = CATALOG } = {}) {
+function openPlayer({ memory = null, sessions = [], catalog = CATALOG, closeTabResult = { ok: true, status: 'closed' } } = {}) {
   const elements = new Map();
   const document = {
     hidden: false,
@@ -297,6 +348,7 @@ function openPlayer({ memory = null, sessions = [], catalog = CATALOG } = {}) {
   if (memory !== null) store.set(MEMORY_KEY, typeof memory === 'string' ? memory : JSON.stringify(memory));
   const writes = [];
   const playbackResults = [];
+  const closeTabRequests = [];
   const intervals = [];
   const windowHandlers = {};
   const clock = { now: 1_000_000 };
@@ -318,6 +370,7 @@ function openPlayer({ memory = null, sessions = [], catalog = CATALOG } = {}) {
       musicPlayerSessions: async () => ({ ok: true, sessions }),
       musicPlayerMedia: async () => ({ ok: true }),
       musicPlayerLocalResult: async (result) => { playbackResults.push(result); return { ok: true }; },
+      musicPlayerCloseTab: async (request) => { closeTabRequests.push(request); return closeTabResult; },
       musicPlayerClose: async () => ({ ok: true }),
     },
     addEventListener(name, callback) { (windowHandlers[name] ||= []).push(callback); },
@@ -340,6 +393,7 @@ function openPlayer({ memory = null, sessions = [], catalog = CATALOG } = {}) {
     writes,
     store,
     playbackResults,
+    closeTabRequests,
     clock,
     async play(id) {
       for (const handler of windowHandlers['capri:music-local-play'] || []) {
@@ -457,6 +511,70 @@ test('a remembered position is offered for that one sound only, and a finished t
   player.audio.currentTime = 215;
   await player.audio.handlers.ended[0]();
   assert.equal(player.store.get(MEMORY_KEY)?.includes('"position":0'), true);
+});
+
+test('the tab that plays the track is closed from the card, and a system without an adapter says why', async () => {
+  const closable = {
+    id: 'chrome:1:2', service: 'youtube', app: 'Google Chrome', browser: true, browserName: 'chrome',
+    title: 'Consume', artist: 'Chase Atlantic', status: 'playing', playing: true,
+    url: 'https://music.youtube.com/watch?v=abc', position: 30, duration: 200,
+    canClose: true, closeCapability: { available: true, reason: null, mechanism: 'AppleScript front-window + tab-list re-read' },
+  };
+  const player = openPlayer({ sessions: [closable] });
+  await flush();
+  await flush();
+  const tabButton = player.elements.get('close-tab');
+  assert.equal(tabButton.hidden, false, 'the button is offered for a web reader');
+  assert.equal(tabButton.disabled, false);
+  assert.match(tabButton.title, /Fermer l’onglet Google Chrome/u);
+
+  tabButton.handlers.click[0]();
+  await flush();
+  await flush();
+  // (the request comes from the player document's own realm: its fields are compared one by one)
+  const asked = player.closeTabRequests.at(-1);
+  assert.equal(asked.url, 'https://music.youtube.com/watch?v=abc');
+  assert.equal(asked.browser, 'chrome');
+  assert.equal(asked.app, 'Google Chrome');
+  assert.equal(asked.service, 'youtube');
+
+  // The same session on a system with no verifiable adapter: the button stays, disabled, and the
+  // shared refusal is the reason the user reads.
+  const blocked = {
+    ...closable,
+    canClose: false,
+    closeCapability: {
+      available: false, reason: 'Cette action n’a pas d’adaptateur sur ce système : rien n’a été fait.', detail: 'Linux', mechanism: null,
+    },
+  };
+  const refused = openPlayer({
+    sessions: [blocked],
+    closeTabResult: { ok: false, status: 'unsupported', error: 'Cette action n’a pas d’adaptateur sur ce système : rien n’a été fait.' },
+  });
+  await flush();
+  await flush();
+  const inert = refused.elements.get('close-tab');
+  assert.equal(inert.hidden, false);
+  assert.equal(inert.disabled, true);
+  assert.match(inert.title, /pas d’adaptateur/u);
+  inert.handlers.click[0]();
+  await flush();
+  assert.equal(refused.closeTabRequests.length, 0, 'a disabled button never asks the system for anything');
+
+  // A desktop application has no tab: there is no button at all.
+  const native = openPlayer({ sessions: [{ id: 'spotify-native', service: 'spotify', app: 'Spotify', browser: false, title: 'Track', status: 'playing', playing: true, canClose: false }] });
+  await flush();
+  await flush();
+  assert.equal(native.elements.get('close-tab').hidden, true);
+
+  // The sounds list carries the same action, so the tab can be closed without switching to it.
+  player.elements.get('library').handlers.click[0]();
+  await flush();
+  await flush();
+  const rows = player.elements.get('sources-external').children;
+  const row = rows.find((entry) => entry.children[0]?.children[0]?.textContent === 'Consume');
+  const labels = row.children.slice(1).map((button) => button.textContent);
+  assert.deepEqual(labels, ['Actif', 'Fermer l’onglet']);
 });
 
 test('the service used last comes back when it is still listed, and nothing is started', async () => {

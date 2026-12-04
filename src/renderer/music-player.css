@@ -157,6 +157,13 @@ h1 {
 }
 .player__win:hover { color: #ffffff; background: rgba(83, 233, 255, .14); }
 .player__close:hover { color: var(--pink); background: rgba(255, 46, 120, .16); }
+/* Closing the tab that plays: the same small window button, on the left of the others. It is only
+   in the header when a browser tab is playing, so its own rule hides it (a class would otherwise
+   win over the browser's [hidden]). */
+.player__win[hidden] { display: none; }
+.player__tab:hover { color: var(--cyan); background: rgba(83, 233, 255, .16); }
+.player__win:disabled { color: #4c5261; background: transparent; cursor: not-allowed; }
+.player__win:disabled:hover { color: #4c5261; background: transparent; }
 
 /* The bar starts after Capri's legs, so her foot never hides the knob. */
 .player__progress { margin: 18px 6px 0 160px; -webkit-app-region: no-drag; }
@@ -352,6 +359,9 @@ h1 {
   cursor: pointer;
 }
 .sources__row button.is-quiet { color: var(--cyan); background: rgba(83, 233, 255, .12); }
+.sources__row button.is-danger { color: var(--pink-soft); background: rgba(255, 46, 120, .14); }
+.sources__row button.is-danger:hover:not(:disabled) { color: #ffffff; background: rgba(255, 46, 120, .26); }
+.sources__row button:disabled { color: #6c7384; background: rgba(255, 255, 255, .05); cursor: not-allowed; }
 .sources__empty { margin: 2px 0 6px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .sources__hint { margin: 12px 0 0; color: #6c7384; font-size: 10px; line-height: 1.55; }
 

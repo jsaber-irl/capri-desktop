@@ -82,6 +82,19 @@ export function place({ cx, cy, size, vw, vh, cardW = CARD_W, gap = 18, margin =
   return { left, top, size: s, side, cardLeft: Math.max(margin, Math.min(cardLeft, vw - cardW - margin)) };
 }
 
+// What a key does to the ring: the sector it moves to, or nothing. Arrows go round the ring, Home and
+// End go to its ends. Pure, so it can be tested without a window. `tabs` is the list of sectors the
+// keyboard walks — Talk opens her chat instead of a card, so it is not in that list.
+export function ringKeyTarget({ key, tabs, tab }) {
+  if (!Array.isArray(tabs) || !tabs.length) return null;
+  if (key === 'Home') return tabs[0];
+  if (key === 'End') return tabs[tabs.length - 1];
+  const at = Math.max(0, tabs.indexOf(tab));
+  if (key === 'ArrowRight' || key === 'ArrowDown') return tabs[(at + 1) % tabs.length];
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return tabs[(at + tabs.length - 1) % tabs.length];
+  return null;
+}
+
 // ---------- the icons (24 x 24, drawn with strokes, a few filled) ----------
 
 const ICONS = {
@@ -185,7 +198,7 @@ export class Ring {
   rebuild() {
     this.runCleanups();
     this.build();
-    for (const g of this.root.querySelectorAll('.ring__sector')) g.classList.toggle('is-on', g.dataset.tab === this.tab);
+    this.markSelected(this.tab);
     this.refresh();
   }
 
@@ -248,12 +261,49 @@ export class Ring {
       this.hide();
       return;
     }
-    const typing = e.target?.tagName === 'INPUT';
-    if (typing) return;
-    const tabs = ORDER.filter((id) => id !== 'chat');
-    const i = tabs.indexOf(this.tab);
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') this.select(tabs[(i + 1) % tabs.length]);
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') this.select(tabs[(i + tabs.length - 1) % tabs.length]);
+    // a form in a card keeps its own keys (the arrows of a number field, a list, a slider)
+    if (this.isTyping(e.target)) return;
+    const tabs = ORDER.filter((id) => id !== 'chat'); // (Talk opens her chat, not a card)
+    const target = ringKeyTarget({ key: e.key, tabs, tab: this.tab });
+    if (!target) return;
+    e.preventDefault(); // (an arrow here moves the ring, not the card under the pointer)
+    this.select(target);
+    this.focusSector(target);
+  }
+
+  // Something in a card is being typed in: the ring leaves the keyboard to it.
+  isTyping(target) {
+    const tag = target?.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable === true;
+  }
+
+  // The sector the keyboard moved to is the one its card is open on, and the one you can see you are
+  // on. The overlay only takes the keyboard when a key is used, so opening the menu with the mouse
+  // still leaves the application you were in with it.
+  focusSector(id) {
+    const sector = this.root.querySelector(`.ring__sector[data-tab="${id}"]`);
+    if (!sector) return;
+    this.host.focusOverlay?.(true);
+    this.focused = true;
+    sector.classList.add('is-kbd');
+    sector.addEventListener('blur', () => sector.classList.remove('is-kbd'), { once: true });
+    try {
+      sector.focus({ preventScroll: true });
+    } catch {
+      sector.focus();
+    }
+  }
+
+  // The sector of the open card: lit, the one Tab lands on (one stop for the whole ring, as Tab
+  // would otherwise walk ten sectors before reaching the card), and read out as the current one.
+  markSelected(id) {
+    for (const g of this.root.querySelectorAll('.ring__sector')) {
+      const on = g.dataset.tab === id;
+      g.classList.toggle('is-on', on);
+      g.setAttribute('tabindex', on ? '0' : '-1');
+      if (on) g.setAttribute('aria-current', 'true');
+      else g.removeAttribute('aria-current');
+    }
   }
 
   // ---------- drawing ----------
@@ -316,7 +366,7 @@ export class Ring {
 
   sector(id, i) {
     const t = this.t;
-    const g = svg('g', { class: 'ring__sector', 'data-tab': id, tabindex: 0, role: 'menuitem', 'aria-label': t.tabs[id] });
+    const g = svg('g', { class: 'ring__sector', 'data-tab': id, tabindex: id === this.tab ? 0 : -1, role: 'menuitem', 'aria-label': t.tabs[id] });
     g.style.setProperty('--i', String(i));
     g.append(svg('path', { class: 'ring__shape', d: sectorPath(i) }));
     const { x, y } = sectorMid(i);
@@ -362,7 +412,7 @@ export class Ring {
       }
       this.tab = id;
     }
-    for (const g of this.root.querySelectorAll('.ring__sector')) g.classList.toggle('is-on', g.dataset.tab === id);
+    this.markSelected(id);
     this.positionCard(id);
     this.stay();
     this.refresh();

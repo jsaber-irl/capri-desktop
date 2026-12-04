@@ -10,10 +10,36 @@ function mediaStatus(systemPreferences, kind) {
   }
 }
 
+// Her voice as voice-diagnostics.js recorded it: what it is, whether it can speak, and what would
+// speak instead. Codes and counts only — the report never grows a sentence, a key or a path.
+function voiceCheck(cfg, voice) {
+  const enabled = String(cfg.voiceMode || 'off') !== 'off';
+  if (!voice) {
+    return {
+      id: 'voice',
+      status: enabled ? 'enabled' : 'off',
+      enabled,
+      detail: `engine=${String(cfg.ttsEngine || 'system')}; diagnostics=unavailable`,
+      resolution: 'Open voice setup if the selected engine or voice is unavailable.',
+    };
+  }
+  const last = voice.lastGeneration ? `${voice.lastGeneration.ms}ms` : 'none';
+  return {
+    id: 'voice',
+    status: voice.usable ? 'ready' : String(voice.state || 'unknown'),
+    enabled,
+    detail: `engine=${voice.engine}; state=${voice.state}; fallback=${voice.fallback ? voice.fallback.engine : 'none'}; last=${last}; errors=${(voice.errors || []).length}`,
+    resolution: voice.usable
+      ? 'No voice failure to repair.'
+      : 'Use the fallback voice offered in the voice settings, or repair the selected engine.',
+  };
+}
+
 function collectDiagnostics({
   cfg = {},
   platform = process.platform,
   systemPreferences = null,
+  voice = null,
 } = {}) {
   const provider = String(cfg.provider || 'ollama');
   const checks = [
@@ -31,6 +57,7 @@ function collectDiagnostics({
       detail: `engine=${String(cfg.ttsEngine || 'system')}; voiceMode=${String(cfg.voiceMode || 'chat')}`,
       resolution: 'Open voice setup if the selected engine or voice is unavailable.',
     },
+    voiceCheck(cfg, voice),
     {
       id: 'microphone',
       status: cfg.ears ? (platform === 'darwin' ? mediaStatus(systemPreferences, 'microphone') : 'runtime_check') : 'off',
@@ -76,4 +103,4 @@ function diagnosticsText(report) {
   ).join('\n');
 }
 
-module.exports = { collectDiagnostics, diagnosticsText };
+module.exports = { collectDiagnostics, diagnosticsText, voiceCheck };

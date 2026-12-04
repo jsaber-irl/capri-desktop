@@ -13,6 +13,12 @@ const path = require('node:path');
 
 const { Cleanup, sizeOf, inside } = require('../src/main/cleanup.js');
 const { createInstalled } = require('../src/main/installed.js');
+const { refusal } = require('../src/main/refusals.js');
+const { createCancelToken } = require('../src/main/job-cancel.js');
+
+// A refused removal says the rule in the shared vocabulary (refusals.js) and keeps its short code
+// for the window that already showed it.
+const refused = (id, error, code) => ({ ok: false, id, error, code, message: refusal(code) });
 
 const put = (file, bytes) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -126,8 +132,8 @@ test('what is yours is shown but not hers: a Chatterbox folder next to her, an O
   assert.deepEqual([cb.ours, cb.removable, cb.bytes], [false, false, 777]);
   const ol = inv.items.find((i) => i.id === 'ollama');
   assert.deepEqual([ol.ours, ol.removable], [false, false]);
-  assert.deepEqual(await w.cleanup.remove('chatterbox'), { ok: false, id: 'chatterbox', error: 'not hers' });
-  assert.deepEqual(await w.cleanup.remove('ollama'), { ok: false, id: 'ollama', error: 'not hers' });
+  assert.deepEqual(await w.cleanup.remove('chatterbox'), refused('chatterbox', 'not hers', 'not-ours'));
+  assert.deepEqual(await w.cleanup.remove('ollama'), refused('ollama', 'not hers', 'not-ours'));
   assert.ok(fs.existsSync(path.join(w.outside, 'chatterbox-main', 'venv', 'x')));
   assert.ok(fs.existsSync(path.join(w.outside, 'Ollama', 'ollama.exe')));
 });
@@ -289,7 +295,7 @@ test('all of it: in an order that works, what is yours stays, a failure does not
 test('guards: not while something is being fetched or taken off, nothing outside her data folder, nothing unknown', async () => {
   const w = world();
   w.cleanup.d.provision.running = true;
-  assert.deepEqual(await w.cleanup.remove('piper'), { ok: false, id: 'piper', error: 'preparing' });
+  assert.deepEqual(await w.cleanup.remove('piper'), refused('piper', 'preparing', 'busy'));
   assert.equal((await w.cleanup.removeAll()).error, 'preparing');
   assert.ok(w.exists('piper'));
   w.cleanup.d.provision.running = false;
@@ -300,6 +306,37 @@ test('guards: not while something is being fetched or taken off, nothing outside
   await assert.rejects(() => w.cleanup.removeDir(w.outside), /not hers/);
   await assert.rejects(() => w.cleanup.removeDir(w.userData), /not hers/, 'not her whole data folder either');
   await assert.rejects(() => w.cleanup.removeDir(path.join(w.userData, '..')), /not hers/);
+});
+
+test('all of it stopped between two items: what was already taken off stays off, the rest is left, and she says why', async () => {
+  const w = world({ win: true, record: { python: true } });
+  const token = createCancelToken();
+  const orig = w.cleanup.removeDir.bind(w.cleanup);
+  let count = 0;
+  w.cleanup.removeDir = async (dir) => {
+    const done = await orig(dir);
+    if (++count === 1) token.cancel(); // the user stops her while the second item is next
+    return done;
+  };
+  const res = await w.cleanup.removeAll({ token });
+  assert.equal(res.ok, false);
+  assert.equal(res.cancelled, true);
+  assert.equal(res.code, 'stopped');
+  assert.equal(res.message, refusal('stopped'), 'the sentence the guard, the mover and the PC adapters use');
+  assert.deepEqual(res.removed, ['chatterbox'], 'the first one was already gone');
+  assert.equal(res.freed, 2500);
+  assert.ok(!w.exists('chatterbox'));
+  assert.ok(w.exists('piper') && w.exists('node'), 'nothing new started after the stop');
+  assert.ok(res.left.includes('piper') && res.left.includes('node'), 'what is left is said');
+
+  // a token cancelled before the first item touches nothing at all
+  const v = world();
+  const early = createCancelToken();
+  early.cancel();
+  const none = await v.cleanup.removeAll({ token: early });
+  assert.equal(none.cancelled, true);
+  assert.deepEqual(none.removed, []);
+  assert.ok(v.exists('piper') && v.exists('chatterbox') && v.exists('node'));
 });
 
 test('all of it with Ollama not answering: it is woken up for the models she pulled', async () => {

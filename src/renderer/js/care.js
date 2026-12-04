@@ -101,6 +101,15 @@ export class Care {
     return this.brain.t.chat.care;
   }
 
+  // A refusal from Main (src/main/refusals.js): the one sentence for that rule, instead of a line
+  // that would read as a success ("micro coupé" when nothing was muted) or fall through to a
+  // failure that says nothing. `null` for anything that is not a refusal.
+  refusal(result) {
+    return result && result.ok === false && typeof result.message === 'string'
+      ? { line: result.message, face: 'aside' }
+      : null;
+  }
+
   // Your message, read: { kind: 'care', what, ... }, or null for anything else.
   asked(text, count) {
     const care = (what, more = {}) => ({ kind: 'care', what, ...more });
@@ -166,6 +175,7 @@ export class Care {
       case 'heavy': {
         const r = await run({ action: 'heavy' });
         if (!r) return null;
+        if (this.refusal(r)) return this.refusal(r);
         const weighing = r.apps.filter((a) => a.cpu >= 5 || a.memory >= 400 * MB);
         if (!weighing.length) return { line: fmt(t.calm, { cpu: r.cpu, used: size(r.used), total: size(r.total) }), face: 'smug' };
         const closable = weighing.filter((a) => a.window);
@@ -183,6 +193,7 @@ export class Care {
       case 'space': {
         const r = await run({ action: 'space' });
         if (!r) return null;
+        if (this.refusal(r)) return this.refusal(r);
         const free = r.temp + r.bin;
         const lines = [];
         const buttons = [];
@@ -203,10 +214,12 @@ export class Care {
             this.chat.zap();
             if (id === 'clean') {
               const c = await run({ action: 'clean' });
+              if (this.refusal(c)) return this.refusal(c); // (a stopped job never reads as "freed")
               return c && { line: fmt(t.freed, { size: size(c.freed) }), face: 'laugh', again: true };
             }
             const f = r.big[Number(id.slice(4))];
             const res = f && await run({ action: 'trash', path: f.path });
+            if (this.refusal(res)) return this.refusal(res);
             return res?.ok ? { line: fmt(t.trashed, { file: f.name, size: size(res.size) }), face: 'smug', again: true } : null;
           },
         };
@@ -214,6 +227,7 @@ export class Care {
       case 'startup': return this.startup(asked);
       case 'updates': {
         const r = await run({ action: 'updates' });
+        if (r && !Array.isArray(r)) return this.refusal(r) || { line: t.noWinget, face: 'aside' };
         if (r == null) return { line: t.noWinget, face: 'aside' };
         if (!r.length) return { line: t.upToDate, face: 'smug' };
         const names = r.slice(0, 6).map((u) => u.name);
@@ -224,6 +238,7 @@ export class Care {
             line: t.updating, face: 'smug',
             later: run({ action: 'updateAll' }).then((done) => {
               this.clearTicker();
+              if (this.refusal(done)) return this.refusal(done); // (stopped: the installs already done stay done)
               if (!done) return null;
               return done.left.length ? { line: fmt(t.updatedLeft, { list: list(done.left) }), face: 'aside' } : { line: t.updated, face: 'laugh' };
             }),
@@ -234,6 +249,7 @@ export class Care {
         const where = t.places[asked.where];
         const r = await run({ action: 'duplicates', where: asked.where });
         this.clearTicker();
+        if (this.refusal(r)) return this.refusal(r);
         if (!r) return null;
         if (!r.copies) return { line: fmt(t.dupNone, { where }), face: 'smug' };
         return {
@@ -246,6 +262,7 @@ export class Care {
             }
             this.chat.zap();
             const res = await run({ action: 'trashDuplicates', where: asked.where });
+            if (this.refusal(res)) return this.refusal(res);
             return res && { line: fmt(t.dupTrashed, { count: res.count, size: size(res.freed) }), face: 'laugh' };
           },
         };
@@ -254,7 +271,9 @@ export class Care {
       case 'mic': {
         const r = await run({ action: 'mic', mute: asked.mute });
         if (!r) return null;
-        return r.none ? { line: t.noMic, face: 'aside' } : { line: r.muted ? t.micOff : t.micOn, face: 'smug' };
+        if (r.none) return { line: t.noMic, face: 'aside' };
+        if (this.refusal(r)) return this.refusal(r); // (never "mic off" when nothing was muted)
+        return { line: r.muted ? t.micOff : t.micOn, face: 'smug' };
       }
       case 'radio': {
         const name = t.radios[asked.radio];
@@ -265,6 +284,7 @@ export class Care {
           run({ action: 'settings', page: asked.radio });
           return { line: fmt(t.radioDenied, { radio: name }), face: 'aside' };
         }
+        if (this.refusal(r)) return this.refusal(r);
         return { line: fmt(r.state === 'On' ? t.radioOn : t.radioOff, { radio: name }), face: 'smug' };
       }
       case 'eject': {
@@ -281,19 +301,23 @@ export class Care {
       case 'brightness': {
         const r = await run({ action: 'brightness', level: asked.level ?? null, by: asked.by ?? null });
         if (!r) return null;
-        return r.none ? { line: t.noBrightness, face: 'aside' } : { line: fmt(t.brightness, { level: r.level }), face: 'smug' };
+        if (r.none) return { line: t.noBrightness, face: 'aside' };
+        if (this.refusal(r)) return this.refusal(r);
+        return { line: fmt(t.brightness, { level: r.level }), face: 'smug' };
       }
       case 'gameBar': return this.gameBar(asked.bar);
       case 'rescue': {
         this.chat.zap();
         const r = await run({ action: 'rescue' });
         if (!r) return null;
+        if (this.refusal(r)) return this.refusal(r);
         return r.moved.length ? { line: fmt(t.rescued, { list: list(r.moved) }), face: 'smug' } : { line: t.noneLost, face: 'look' };
       }
       case 'toScreen': {
         const r = await run({ action: 'toScreen', name: asked.name, index: asked.index });
         if (!r) return null;
         if (r.screens < 2) return { line: t.oneScreen, face: 'look' };
+        if (this.refusal(r)) return this.refusal(r);
         if (!r.found) return { line: fmt(this.chat.t.pc.notOpen, { app: asked.name }), face: 'look' };
         this.chat.zap();
         return { line: fmt(t.movedScreen, { app: r.name, screen: r.screen }), face: 'smug' };
@@ -301,12 +325,14 @@ export class Care {
       case 'remember': {
         const r = await run({ action: 'remember', name: asked.name });
         if (!r) return null;
-        if (!r.apps.length) return { line: t.setupEmpty, face: 'look' };
+        if (this.refusal(r)) return this.refusal(r);
+        if (!r.apps?.length) return { line: t.setupEmpty, face: 'look' };
         return { line: fmt(r.name === 'setup' ? t.setupSavedPlain : t.setupSaved, { name: r.name, list: list(r.apps) }), face: 'smug' };
       }
       case 'setups': {
         const r = await run({ action: 'setups' });
-        return r?.names.length ? { line: fmt(t.setupList, { list: list(r.names) }), face: 'look' } : { line: t.noSetups, face: 'look' };
+        if (this.refusal(r)) return this.refusal(r);
+        return r?.names?.length ? { line: fmt(t.setupList, { list: list(r.names) }), face: 'look' } : { line: t.noSetups, face: 'look' };
       }
       case 'launchSetup': {
         const names = (await run({ action: 'setups' }))?.names || [];
@@ -322,6 +348,7 @@ export class Care {
             this.chat.zap();
             const r = await run({ action: 'launchSetup', name });
             if (!r) return null;
+            if (this.refusal(r)) return this.refusal(r);
             if (r.failed.length) return { line: fmt(plain ? t.setupPartlyPlain : t.setupPartly, { name, list: list(r.failed) }), face: 'aside' };
             return { line: fmt(plain ? t.setupDonePlain : t.setupDone, { name }), face: 'laugh' };
           },
@@ -341,6 +368,7 @@ export class Care {
     const set = async (item, wanted) => {
       const r = await this.host.pcDo({ action: 'setStartup', name: item.name, on: wanted });
       if (r?.admin) return { line: fmt(t.startupAdmin, { app: pretty(item.name) }), face: 'aside' };
+      if (this.refusal(r)) return this.refusal(r);
       return r?.ok ? { line: fmt(wanted ? t.enabled : t.disabled, { app: pretty(item.name) }), face: 'smug', again: true } : null;
     };
     if (name) {
@@ -370,7 +398,10 @@ export class Care {
     const real = all.filter((o) => !VIRTUAL.test(o.name));
     const use = async (device) => {
       if (device.on) return { line: fmt(t.outputAlready, { device: device.name }), face: 'look' };
-      return (await this.host.pcDo({ action: 'useOutput', id: device.id })) ? { line: fmt(t.outputSet, { device: device.name }), face: 'smug' } : null;
+      const r = await this.host.pcDo({ action: 'useOutput', id: device.id });
+      const no = this.refusal(r);
+      if (no) return no; // (a refused switch is never announced as done)
+      return r?.ok ? { line: fmt(t.outputSet, { device: device.name }), face: 'smug' } : null;
     };
     const words = String(target || '').split(/\s+/).map(simple).filter((w) => w.length >= 3);
     const wanted = kind ? real.filter((o) => DEVICE_KIND[kind].test(o.name))
@@ -394,7 +425,8 @@ export class Care {
     const r = await this.host.pcDo({ action: 'eject', letter: d.letter });
     const drive = this.drive(d);
     if (r?.ok) return { line: fmt(t.ejected, { drive }), face: 'smug' };
-    return { line: fmt(r?.busy ? t.ejectBusy : t.ejectFailed, { drive }), face: 'aside' };
+    if (r?.busy) return { line: fmt(t.ejectBusy, { drive }), face: 'aside' }; // (a file is open on it)
+    return this.refusal(r) || { line: fmt(t.ejectFailed, { drive }), face: 'aside' };
   }
 
   // The Game Bar takes what's in front: her chat out of the way first (the game gets the keyboard
@@ -404,8 +436,11 @@ export class Care {
     if (this.chat.open) this.panel.hide();
     await new Promise((r) => setTimeout(r, 500));
     const r = await this.host.pcDo({ action: 'gameBar', what: bar });
+    // (its captures turned off and "Record what happened" have their own line: the settings to open)
+    const stopped = this.refusal(r) && !r.off && !r.noHistory ? this.refusal(r) : null;
     let say;
     if (!r) say = { line: t.failed, face: 'aside' };
+    else if (stopped) say = stopped; // never "clipped" when nothing was
     else if (r.off || r.noHistory) {
       say = {
         line: r.off ? t.gameBarOff : t.clipOff, face: 'look',
@@ -433,6 +468,7 @@ export class Care {
       const r = await run({ action: 'gameMode', on: false });
       if (!r) return null;
       if (r.notOn) return { line: t.gameNotOn, face: 'look' };
+      if (this.refusal(r)) return this.refusal(r);
       this.host.setConfig({ visible: true }); // back out of her biochip
       return { line: r.reopened.length ? fmt(t.gameOffReopen, { list: this.list(r.reopened) }) : t.gameOff, face: 'laugh' };
     }
@@ -445,6 +481,7 @@ export class Care {
         this.chat.zap();
         const r = await run({ action: 'gameMode', on: true });
         if (!r) return null;
+        if (this.refusal(r)) return this.refusal(r);
         // then she folds herself away, out of your game
         setTimeout(() => this.host.setConfig({ visible: false }), 3500);
         const lines = [t.gameOn];
@@ -460,6 +497,7 @@ export class Care {
     const { t } = this;
     const r = await this.host.pcDo({ action: 'internet' });
     if (!r) return null;
+    if (this.refusal(r)) return this.refusal(r);
     switch (r.problem) {
       case 'offline':
         return {

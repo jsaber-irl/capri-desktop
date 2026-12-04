@@ -32,8 +32,15 @@ const MUSIC_TARGETS = Object.freeze([
 ]);
 
 // Runs in the page's own world, as one line with no double quotes so it can travel inside an
-// AppleScript string unchanged.
-const PROBE_SCRIPT = `(() => { try { const m = navigator.mediaSession ? navigator.mediaSession.metadata : null; const els = Array.from(document.querySelectorAll('audio,video')); const el = els.find((n) => !n.paused) || els[0] || null; const d = el && isFinite(el.duration) && el.duration > 0 ? el.duration : 0; const art = m && m.artwork && m.artwork.length ? m.artwork[m.artwork.length - 1].src : ''; return JSON.stringify({ title: m && m.title ? String(m.title) : '', artist: m && m.artist ? String(m.artist) : '', album: m && m.album ? String(m.album) : '', artwork: art, playing: el ? !el.paused && !el.ended : false, position: el && isFinite(el.currentTime) ? el.currentTime : 0, duration: d }); } catch (error) { return ''; } })()`;
+// AppleScript string unchanged. Only the page's own Media Session metadata and the playing
+// element's clock are read: the whole artwork list is returned so the largest one can be chosen
+// here, and no page content is ever scraped.
+const PROBE_SCRIPT = `(() => { try { const m = navigator.mediaSession ? navigator.mediaSession.metadata : null; const els = Array.from(document.querySelectorAll('audio,video')); const el = els.find((n) => !n.paused) || els[0] || null; const d = el && isFinite(el.duration) && el.duration > 0 ? el.duration : 0; const art = m && m.artwork ? Array.from(m.artwork).map((a) => ({ src: a && a.src ? String(a.src) : '', sizes: a && a.sizes ? String(a.sizes) : '' })) : []; return JSON.stringify({ version: 2, title: m && m.title ? String(m.title) : '', artist: m && m.artist ? String(m.artist) : '', album: m && m.album ? String(m.album) : '', artwork: art, playing: el ? !el.paused && !el.ended : false, playbackState: navigator.mediaSession && navigator.mediaSession.playbackState ? String(navigator.mediaSession.playbackState) : '', position: el && isFinite(el.currentTime) ? el.currentTime : 0, duration: d, element: el ? String(el.tagName || '').toLowerCase() : '' }); } catch (error) { return ''; } })()`;
+
+// A track can last a day (a long mix); anything past that is a page reporting nonsense.
+const MAX_MEDIA_SECONDS = 24 * 60 * 60;
+const MAX_ARTWORK_PIXELS = 1024;
+const ARTWORK_SCHEME = /^(https?:\/\/|data:image\/)/i;
 
 function controlScript(action, value) {
   const seconds = Math.max(0, Number(value) || 0);
@@ -96,6 +103,87 @@ function readProbe(raw) {
   } catch { return null; }
 }
 
+// A duration or a position is either a usable number of seconds or nothing at all: NaN, a
+// negative value and a page that reports a day-long track are all refused here, once.
+function readSeconds(value) {
+  if (value == null || value === '') return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > MAX_MEDIA_SECONDS) return null;
+  return number;
+}
+
+function artworkSizes(value) {
+  const match = /^(\d{1,4})\s*[x×]\s*(\d{1,4})$/i.exec(String(value || '').trim());
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return width > 0 && height > 0 ? { width, height, area: width * height } : null;
+}
+
+// Media Session hands over every artwork size the service publishes. The largest one that stays
+// under a sane ceiling is used (a 5000px cover is a wasted download on a 56px square), and the
+// smallest larger one when they all exceed it. A missing or unusable entry means no artwork at
+// all rather than a broken image.
+function pickArtwork(list) {
+  const entries = typeof list === 'string'
+    ? [{ src: list, sizes: '' }]
+    : (Array.isArray(list) ? list : []);
+  const candidates = entries.flatMap((entry) => {
+    const src = String(entry?.src || '').trim();
+    if (!src || src.length > 2048 || !ARTWORK_SCHEME.test(src)) return [];
+    const size = artworkSizes(entry?.sizes);
+    return [{ src, size }];
+  });
+  if (!candidates.length) return null;
+  const sized = candidates.filter((entry) => entry.size);
+  const chosen = sized.length
+    ? sized.filter((entry) => entry.size.area <= MAX_ARTWORK_PIXELS * MAX_ARTWORK_PIXELS)
+      .sort((a, b) => b.size.area - a.size.area)[0]
+      || sized.sort((a, b) => a.size.area - b.size.area)[0]
+    : candidates[candidates.length - 1];
+  return chosen ? { src: chosen.src, size: chosen.size ? `${chosen.size.width}x${chosen.size.height}` : '' } : null;
+}
+
+// The pure parse step: everything a web reader shows is decided here from the tab's own probe, so
+// the three services behave the same way and a broken field never reaches the player.
+function parseProbe(raw, { service = '', app = '', tabTitle = '', url = '' } = {}) {
+  const parsed = typeof raw === 'string' ? readProbe(raw) : raw;
+  const value = parsed && typeof parsed === 'object' ? parsed : {};
+  const element = ['audio', 'video'].includes(String(value.element || '')) ? String(value.element) : null;
+  const artwork = pickArtwork(value.artwork);
+  const duration = readSeconds(value.duration);
+  const reported = readSeconds(value.position);
+  // A position past the end is a stale page, not a seek target the player could use.
+  const position = reported == null ? null : (duration == null ? reported : Math.min(reported, duration));
+  const playing = typeof value.playing === 'boolean'
+    ? value.playing
+    : String(value.playbackState || '').toLowerCase() === 'playing';
+  const album = String(value.album || '').trim().slice(0, 200) || null;
+  return {
+    version: Number(value.version) || 1,
+    service,
+    app,
+    url: url || '',
+    // A stable reader kind ("tab" when nothing could be read in the page), plus the element the
+    // page really plays through, which is what explains a service that reports no clock.
+    readerKind: element ? 'element' : 'tab',
+    element,
+    title: String(value.title || '').trim().slice(0, 200) || cleanTabTitle(tabTitle) || '',
+    artist: String(value.artist || '').trim().slice(0, 200) || null,
+    album,
+    // The Media Session has one collection field: a service that plays a playlist names it there
+    // instead of an album, so the player can show whichever one the page really reports.
+    playlist: album,
+    collection: album,
+    artwork: artwork ? artwork.src : null,
+    artworkSize: artwork ? artwork.size : '',
+    playing,
+    playbackState: String(value.playbackState || '').trim().slice(0, 20) || null,
+    position,
+    duration,
+  };
+}
+
 function createBrowserMedia({ platform = process.platform, execFile = cp.execFile, browsers = MAC_BROWSERS } = {}) {
   let cached = null;
   let cachedAt = 0;
@@ -141,9 +229,11 @@ function createBrowserMedia({ platform = process.platform, execFile = cp.execFil
         continue;
       }
       for (const tab of tabs.slice(0, MAX_TABS_PER_BROWSER)) {
+        let raw = null;
         let info = null;
         try {
-          info = readProbe(await runInTab(browser, tab.windowIndex, tab.tabIndex, PROBE_SCRIPT));
+          raw = await runInTab(browser, tab.windowIndex, tab.tabIndex, PROBE_SCRIPT);
+          info = readProbe(raw) ? parseProbe(raw, { service: tab.service, app: browser.app, tabTitle: tab.title, url: tab.url }) : null;
         } catch (error) {
           if (!isJavaScriptRefused(error)) errors.push(`${browser.app} : ${error?.message || 'lecture impossible'}`);
         }
@@ -157,11 +247,15 @@ function createBrowserMedia({ platform = process.platform, execFile = cp.execFil
           title: String(info?.title || '').trim() || cleanTabTitle(tab.title) || 'Onglet musical',
           artist: String(info?.artist || '').trim() || null,
           album: String(info?.album || '').trim() || null,
+          playlist: String(info?.playlist || '').trim() || null,
+          collection: String(info?.collection || '').trim() || null,
           artwork: String(info?.artwork || '').trim() || null,
+          artworkSize: String(info?.artworkSize || '').trim() || '',
+          readerKind: info ? info.readerKind : 'tab',
           url: tab.url,
           position: info && Number.isFinite(Number(info.position)) ? Number(info.position) : null,
           duration: info && Number.isFinite(Number(info.duration)) && Number(info.duration) > 0 ? Number(info.duration) : null,
-          canSeek: Boolean(info) && Number(info.duration) > 0,
+          canSeek: Boolean(info) && Number.isFinite(Number(info.duration)) && Number(info.duration) > 0,
           canRepeat: false,
           canVolume: false,
           canControl: Boolean(info),
@@ -216,9 +310,14 @@ function createBrowserMedia({ platform = process.platform, execFile = cp.execFil
 module.exports = {
   MAC_BROWSERS,
   PROBE_SCRIPT,
+  MAX_MEDIA_SECONDS,
   createBrowserMedia,
   musicTarget,
   cleanTabTitle,
   controlScript,
   TAB_SCRIPT,
+  readProbe,
+  readSeconds,
+  pickArtwork,
+  parseProbe,
 };

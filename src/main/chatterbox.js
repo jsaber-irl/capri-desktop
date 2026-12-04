@@ -171,6 +171,15 @@ class Chatterbox extends EventEmitter {
     this.progress = null; // how far a download of the model is (0..1), when the log says
     this.activity = '';
     this.device = '';
+    this.code = ''; // why the last start failed, as a code (her voice diagnostics keeps it)
+    this.diagnostics = null; // voice-diagnostics.js, handed over by main.js
+  }
+
+  // A start that fails is a repairable error in her voice report: the window offers the fallback
+  // voice next to the reason, instead of a failed line nobody sees again.
+  setDiagnostics(diagnostics) {
+    this.diagnostics = diagnostics && typeof diagnostics === 'object' ? diagnostics : null;
+    return this.diagnostics;
   }
 
   status() {
@@ -333,6 +342,10 @@ class Chatterbox extends EventEmitter {
     this.proc = null;
     this.killProc(proc);
     this.code = code;
+    // The engine's own short codes become the codes her diagnostics knows: a folder, a port, Python
+    // or a model that never loaded, and the rest as a plain failure.
+    const known = { nofolder: 'missing', noport: 'device', nopython: 'install', exited: 'stopped', timeout: 'timeout', failed: 'model' };
+    this.diagnostics?.recordError?.({ engine: 'chatterbox', code: known[code] || 'unknown' });
     this.set('failed', message);
   }
 

@@ -12,6 +12,7 @@ const { screen } = require('electron');
 const apps = require('./apps');
 const config = require('./config');
 const launch = require('./launch');
+const { refusedResult } = require('./refusals');
 
 // Windows' windows, in real pixels (Per-Monitor DPI aware, like the screens Electron gives in them).
 const WINDOWS = `Add-Type -TypeDefinition @"
@@ -121,22 +122,24 @@ function fit(rect, area) {
 // --- Lost windows, and the other screen ---------------------------------------------------------
 
 // The windows whose title bar is on no screen, back in the middle of `display`: { moved: [titles] }
-async function rescue(display) {
+async function rescue(display, { token = null } = {}) {
   const lost = (await windows()).filter((w) => w.lost && !NOT_MINE.test(w.process));
+  if (token && !token.shouldContinue()) return { moved: [], cancelled: true };
   const area = physical(display);
   await place(lost.map((w) => ({ handle: w.handle, ...fit(w.rect, area), max: w.maximized })));
   return { moved: lost.map((w) => w.process || w.title) };
 }
 
 // App `name`'s window over to the next screen (or screen `index`, 1 for the first): the same spot
-// there, in proportion, maximized again if it was. { name, found, screens }
-async function toScreen(name, index = null) {
+// there, in proportion, maximized again if it was. { name, found, screens }. The window's place
+// before the move is kept, so the move can be put back.
+async function toScreen(name, index = null, { lang = 'fr' } = {}) {
   const all = screen.getAllDisplays().sort((a, b) => a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y);
   if (all.length < 2) return { screens: all.length };
   const app = await apps.find(name).catch(() => null);
-  if (!app) return { found: false, screens: all.length };
+  if (!app) return refusedResult('not-found', lang, { found: false, screens: all.length });
   const win = (await windows()).find((w) => app.ids.includes(w.pid));
-  if (!win) return { found: false, screens: all.length };
+  if (!win) return refusedResult('not-found', lang, { found: false, screens: all.length });
   const areas = all.map(physical);
   const centre = { x: win.rect.x + win.rect.w / 2, y: win.rect.y + win.rect.h / 2 };
   const from = Math.max(0, areas.findIndex((a) => centre.x >= a.x && centre.x < a.x + a.width && centre.y >= a.y && centre.y < a.y + a.height));
@@ -150,7 +153,17 @@ async function toScreen(name, index = null) {
   const x = Math.min(b.x + b.width - w, Math.max(b.x, b.x + Math.round((win.rect.x - a.x) * kx)));
   const y = Math.min(b.y + b.height - h, Math.max(b.y, b.y + Math.round((win.rect.y - a.y) * ky)));
   const ok = await place([{ handle: win.handle, x, y, w, h, max: win.maximized }]);
-  return { name: app.name, found: ok, screens: all.length, screen: to + 1 };
+  if (!ok) return refusedResult('helper-failed', lang, { found: false, screens: all.length });
+  const home = win.rect;
+  return {
+    name: app.name,
+    found: true,
+    screens: all.length,
+    screen: to + 1,
+    // it goes back where it was, maximised again if it was
+    undo: () => place([{ handle: win.handle, x: home.x, y: home.y, w: home.w, h: home.h, max: win.maximized }]),
+    undoLabel: `fenêtre ${app.name}`,
+  };
 }
 
 // --- Setups -------------------------------------------------------------------------------------
@@ -158,7 +171,8 @@ async function toScreen(name, index = null) {
 const nameOf = (name) => String(name || '').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 30) || 'setup';
 
 // The apps open now and where their windows are, kept under `name`, with the sound's level:
-// { name, apps: [names] }
+// { name, apps: [names] }. A setup kept under a name that already existed hands back the way to
+// put the old one back, so an overwrite is never a loss.
 async function remember(name, volume) {
   const all = screen.getAllDisplays();
   const kept = [];
@@ -177,18 +191,32 @@ async function remember(name, volume) {
     });
   }
   const key = nameOf(name);
-  config.save({ setups: { ...config.load().setups, [key]: { apps: kept, volume, saved: Date.now() } } });
-  return { name: key, apps: kept.map((k) => k.process) };
+  const setups = config.load().setups || {};
+  const previous = Object.hasOwn(setups, key) ? setups[key] : null;
+  config.save({ setups: { ...setups, [key]: { apps: kept, volume, saved: Date.now() } } });
+  return {
+    name: key,
+    apps: kept.map((k) => k.process),
+    ...(previous ? {
+      undo: () => {
+        const now = config.load().setups || {};
+        config.save({ setups: { ...now, [key]: previous } });
+        return true;
+      },
+      undoLabel: `setups ${key}`,
+    } : {}),
+  };
 }
 
 const setupOf = (name) => (config.load().setups || {})[nameOf(name)] || null;
 const setupNames = () => Object.keys(config.load().setups || {});
 
 // Its apps opened if they aren't, and each window put back where it was (waiting for windows that
-// take a while to show up). { name, placed: [names], failed: [names], volume }
-async function launchSetup(name) {
+// take a while to show up). { name, placed: [names], failed: [names], volume }. The wait is
+// bounded and checks the stop between its rounds: a stopped job opens nothing more.
+async function launchSetup(name, { lang = 'fr', token = null } = {}) {
   const setup = setupOf(name);
-  if (!setup) return { missing: true, names: setupNames() };
+  if (!setup) return refusedResult('not-found', lang, { missing: true, names: setupNames() });
   const running = new Set((await windows()).map((w) => w.process.toLowerCase()));
   for (const app of setup.apps) {
     if (!running.has(app.process.toLowerCase())) await open(app);
@@ -197,6 +225,7 @@ async function launchSetup(name) {
   const until = Date.now() + 25000;
   let left = [...setup.apps];
   while (left.length && Date.now() < until) {
+    if (token && !token.shouldContinue()) return { name: nameOf(name), placed, failed: left.map((a) => a.process), cancelled: true, volume: setup.volume };
     const open = await windows();
     const moves = [];
     for (const app of left) {
@@ -222,8 +251,9 @@ const powercfg = (args) => new Promise((resolve) => {
 
 // On: the processor at full power (Windows' "High performance" plan), and the apps you named for
 // it closed. Off: the plan and the apps as they were. { ok, plan (false: this PC only has the
-// balanced plan), closed: [names], reopened: [names] }
-async function gameMode(on) {
+// balanced plan), closed: [names], reopened: [names] }. Turning it on hands back its inverse:
+// turning it off restores the plan and reopens the apps it closed.
+async function gameMode(on, { token = null } = {}) {
   const state = config.load().gameMode;
   if (on) {
     if (state) return { ok: true, already: true };
@@ -232,6 +262,11 @@ async function gameMode(on) {
     const closed = [];
     const open = await windows();
     for (const name of config.load().gameClose || []) {
+      if (token && !token.shouldContinue()) {
+        // it stops between two apps: what was closed keeps its way back
+        config.save({ gameMode: { plan: before, closed, since: Date.now() } });
+        return { ok: false, cancelled: true, plan, closed: closed.map((c) => c.name) };
+      }
       const app = await apps.find(name).catch(() => null);
       if (!app) continue;
       const path = open.find((w) => app.ids.includes(w.pid))?.path || '';
@@ -239,7 +274,13 @@ async function gameMode(on) {
       if (!res.running) closed.push({ name: app.name, path });
     }
     config.save({ gameMode: { plan: before, closed, since: Date.now() } });
-    return { ok: true, plan, closed: closed.map((c) => c.name) };
+    return {
+      ok: true,
+      plan,
+      closed: closed.map((c) => c.name),
+      undo: () => gameMode(false).then((r) => r.ok === true, () => false),
+      undoLabel: 'mode jeu',
+    };
   }
   if (!state) return { ok: false, notOn: true };
   if (state.plan) await powercfg(['/setactive', state.plan]);

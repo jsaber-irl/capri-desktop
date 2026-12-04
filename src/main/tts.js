@@ -79,12 +79,46 @@ async function failure(res) {
   return withCode(new Error(message), res.status === 401 || res.status === 403 ? 'badkey' : null);
 }
 
+// The few codes her voice diagnostics understands. What an engine throws carries its own code when
+// it knows one (nokey, nourl, badkey); a fetch that never answered is a network problem, a model
+// that ran out of time is a timeout, and anything else stays unknown.
+const DIAGNOSTIC_CODES = new Set(['nokey', 'nourl', 'badkey', 'timeout', 'network', 'http', 'decode', 'device', 'model', 'install', 'missing', 'stopped', 'unknown']);
+
+function codeFor(err) {
+  const code = String(err?.code || '');
+  if (DIAGNOSTIC_CODES.has(code)) return code;
+  const name = String(err?.name || '');
+  if (name === 'TimeoutError' || name === 'AbortError') return 'timeout';
+  if (name === 'TypeError') return 'network';
+  return 'unknown';
+}
+
 // The audio of `text` said by the engine picked in her config, as a Buffer (mp3, or wav from Chatterbox and
 // Piper). keys: the opened API keys ({ openai, elevenlabs, tts }); lang: what she speaks; base: where
 // Chatterbox is listening (chatterbox.js knows); piper: her Piper (piper.js); sample: the name of the recording she was
 // given as her voice ('' none; voice-sample.js), which Chatterbox speaks with; without one, the voice named in her settings.
 // sampleLang: the language spoken in that recording, if it is known.
-async function speak(cfg, keys, { text, mood = 'calm', lang = 'en', base: chatterboxBase = '', piper = null, sample = '', sampleLang = '' }) {
+// diagnostics: voice-diagnostics.js, when the caller wants this line written down (duration, failure code).
+async function speak(cfg, keys, options = {}) {
+  const { diagnostics = null } = options;
+  const engine = ENGINES[cfg?.ttsEngine] ? cfg.ttsEngine : 'system';
+  const startedAt = Date.now();
+  try {
+    const audio = await synthesize(cfg, keys, options);
+    // The system voice is made and played by the overlay: it has nothing to measure here.
+    if (engine !== 'system') {
+      diagnostics?.recordAttempt?.({ engine, ms: Date.now() - startedAt, ok: true, chars: String(options.text || '').trim().length });
+    }
+    return audio;
+  } catch (err) {
+    if (engine !== 'system') {
+      diagnostics?.recordAttempt?.({ engine, ms: Date.now() - startedAt, ok: false, code: codeFor(err) });
+    }
+    throw err;
+  }
+}
+
+async function synthesize(cfg, keys, { text, mood = 'calm', lang = 'en', base: chatterboxBase = '', piper = null, sample = '', sampleLang = '' }) {
   const input = String(text || '').trim().slice(0, 1500);
   if (!input) throw new Error('nothing to say');
   const engine = ENGINES[cfg.ttsEngine] ? cfg.ttsEngine : 'system';
@@ -159,4 +193,4 @@ async function speak(cfg, keys, { text, mood = 'calm', lang = 'en', base: chatte
   return Buffer.from(await res.arrayBuffer());
 }
 
-module.exports = { ENGINES, KEY_PAGES, DEFAULTS, speak };
+module.exports = { ENGINES, KEY_PAGES, DEFAULTS, speak, codeFor };

@@ -138,18 +138,22 @@ function outcomeLine(outcome) {
 }
 
 function playTicTacToe(index) {
-  if (gameClosing || thinking || state.over || state.board[index]) return;
+  if (gameClosing) return 'closed';
+  if (!Number.isInteger(index) || index < 0 || index > 8) return 'bad-cell';
+  if (thinking) return 'thinking';
+  if (state.over) return 'over';
+  if (state.board[index]) return 'taken';
   const before = state;
   const blocksCapri = TicTacToe.tacticalMove(before.board, 'O') === index;
   const next = TicTacToe.playerMove(before, index);
-  if (next === before) return;
+  if (next === before) return 'taken';
   state = next;
   if (state.over) {
     const event = state.over === 'draw' ? 'draw' : state.over === 'X' ? 'user-win' : 'capri-win';
     report(event);
     message.textContent = pick(state.over === 'draw' ? 'draw' : state.over === 'X' ? 'youWin' : 'capriWin');
     draw();
-    return;
+    return 'ok';
   }
   const hasThreat = TicTacToe.tacticalMove(state.board, 'X') >= 0;
   if (blocksCapri) report('blocked');
@@ -171,6 +175,7 @@ function playTicTacToe(index) {
     else if (message.textContent === t.thinking) message.textContent = t.your;
     draw();
   }, 360 + Math.floor(Math.random() * 180));
+  return 'ok';
 }
 
 const c4Line = (outcome) => pick(outcome === 'draw' ? 'draw' : outcome === 'user' ? 'youWin' : 'capriWin');
@@ -317,11 +322,25 @@ boardEl.addEventListener('touchend', (event) => {
   if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
   play2048(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
 }, { passive: true });
-// A column said in chat or during a call, forwarded by Main to this open window only.
+// A move, a reset or a stop asked in chat or during a call, forwarded by Main to this open window
+// only. The window stays the owner of its game: it applies it (or refuses it) and reports back.
 window.gameWindow.onCommand?.((command) => {
-  if (!command || command.game !== 'connect-four' || id !== 'connect-four') return;
-  const outcome = playConnect4(command.column);
-  window.gameWindow.moveResult?.({ id: command.id, ok: outcome === 'ok', error: outcome });
+  if (!command || command.game !== id) return;
+  const reply = (ok, error) => window.gameWindow.moveResult?.({ id: command.id, ok, error });
+  const action = String(command.action || '');
+  if (action === 'reset') { restart(); reply(true); return; }
+  if (action === 'stop') { reply(true); closeGame(); return; }
+  if (action !== 'move') return;
+  if (id === 'connect-four') {
+    const outcome = playConnect4(command.column);
+    reply(outcome === 'ok', outcome);
+    return;
+  }
+  if (id === 'tic-tac-toe') {
+    const cell = Number(command.cell);
+    const outcome = playTicTacToe(Number.isInteger(cell) ? cell - 1 : -1);
+    reply(outcome === 'ok', outcome);
+  }
 });
 window.addEventListener('pagehide', () => {
   gameClosing = true;

@@ -16,6 +16,7 @@ const crypto = require('node:crypto');
 const { execFile, spawn } = require('node:child_process');
 const { app, shell } = require('electron');
 const apps = require('./apps');
+const { refusedResult } = require('./refusals');
 
 const OLD = 7 * 24 * 60 * 60 * 1000; // temporary files untouched this long go, as Windows' Disk Cleanup does it
 const GB = 1024 ** 3;
@@ -121,27 +122,32 @@ async function space() {
   };
 }
 
-// The old temporary files deleted (those in use stay) and the recycle bin emptied: { freed }
-async function clean() {
+// The old temporary files deleted (those in use stay) and the recycle bin emptied: { freed }. A
+// cancelled job (the global stop) deletes nothing more and says so instead of finishing the list.
+async function clean({ token = null } = {}) {
   let freed = 0;
+  const cancelled = () => Boolean(token && !token.shouldContinue());
   for (const f of await oldTemp()) {
+    if (cancelled()) return { freed, cancelled: true };
     if (await fsp.rm(f.path, { force: true }).then(() => true, () => false)) freed += f.size;
   }
+  // (the recycle bin is emptied by Windows in one go: the stop is checked before it, never during)
+  if (cancelled()) return { freed, cancelled: true };
   const bin = await binSize();
   if (bin) {
     await apps.powershell('Clear-RecycleBin -Force -ErrorAction SilentlyContinue', 60000).catch(() => {});
     freed += bin - (await binSize());
   }
-  return { freed };
+  return { freed, cancelled: false };
 }
 
 // one of your downloads to the recycle bin (only files she offered: in your Downloads)
-async function trash(file) {
+async function trash(file, { lang = 'fr' } = {}) {
   const downloads = path.resolve(app.getPath('downloads'));
   const p = path.resolve(String(file));
-  if (!p.startsWith(downloads + path.sep) || !fs.existsSync(p)) return { ok: false };
+  if (!p.startsWith(downloads + path.sep) || !fs.existsSync(p)) return refusedResult('not-found', lang);
   const size = (await fsp.stat(p)).size;
-  return shell.trashItem(p).then(() => ({ ok: true, size }), () => ({ ok: false }));
+  return shell.trashItem(p).then(() => ({ ok: true, size }), () => refusedResult('helper-failed', lang));
 }
 
 // --- What starts with Windows ------------------------------------------------------------------
@@ -158,10 +164,10 @@ const NOT_LISTED = /^(securityhealth|windowsdefender|capri|bdagent|bitdefender|a
 const ps = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
 // [{ name, where ('user', 'machine', 'folder', 'allFolder'), on }]
-async function startup() {
+async function startup({ powershell = apps.powershell } = {}) {
   const approved = '$v = (Get-ItemProperty -LiteralPath $a -ErrorAction SilentlyContinue).$n; '
     + '$on = -not ($v -is [byte[]] -and $v.Length -gt 0 -and ($v[0] % 2) -eq 1); ';
-  const out = await apps.powershell(
+  const out = await powershell(
     '$out = @(); '
     + STARTS.map((s) => `$k = Get-Item -LiteralPath ${ps(s.key)} -ErrorAction SilentlyContinue; $a = ${ps(s.approved)}; `
       + `if ($k) { foreach ($n in $k.GetValueNames()) { if (-not $n) { continue }; ${approved}`
@@ -176,28 +182,39 @@ async function startup() {
 }
 
 // One of them on or off at the next start, as the Task Manager does it. What's set for every
-// account on the PC needs the admin's rights: { admin: true }, and the Task Manager opened for it.
-async function setStartup(name, on) {
-  const item = (await startup()).find((s) => s.name === name);
-  if (!item) return { ok: false };
+// account on the PC needs the admin's rights: the Task Manager is opened for it and the refusal
+// says so. A change that went through hands back its inverse (`undo`), which stays in Main.
+async function setStartup(name, on, { lang = 'fr', run = execFile, powershell = apps.powershell } = {}) {
+  const wanted = on === true;
+  const item = (await startup({ powershell })).find((s) => s.name === name);
+  if (!item) return refusedResult('not-found', lang);
   if (item.where === 'machine' || item.where === 'allFolder') {
-    execFile('taskmgr.exe', ['/0', '/startup'], () => {});
-    return { ok: false, admin: true };
+    run('taskmgr.exe', ['/0', '/startup'], () => {});
+    return refusedResult('permission', lang, { admin: true });
   }
   const key = `HKCU:\\${APPROVED}\\${item.where === 'folder' ? 'StartupFolder' : 'Run'}`;
-  const value = on ? '[byte[]](2,0,0,0,0,0,0,0,0,0,0,0)' : '[byte[]](@(3,0,0,0) + [BitConverter]::GetBytes([DateTime]::Now.ToFileTime()))';
-  const done = await apps.powershell(
+  const value = wanted ? '[byte[]](2,0,0,0,0,0,0,0,0,0,0,0)' : '[byte[]](@(3,0,0,0) + [BitConverter]::GetBytes([DateTime]::Now.ToFileTime()))';
+  const done = await powershell(
     `if (-not (Test-Path -LiteralPath ${ps(key)})) { [void](New-Item -Path ${ps(key)}) }; `
     + `Set-ItemProperty -LiteralPath ${ps(key)} -Name ${ps(name)} -Value (${value}) -Type Binary; "ok"`,
   ).catch(() => '');
-  return { ok: done.trim() === 'ok' };
+  if (done.trim() !== 'ok') return refusedResult('helper-failed', lang);
+  return {
+    ok: true,
+    name: item.name,
+    on: wanted,
+    // it was the other way a moment ago, and the same call puts it back
+    undo: () => setStartup(item.name, !wanted, { lang, run, powershell }).then((r) => r.ok === true, () => false),
+    undoLabel: `démarrage ${item.name}`,
+  };
 }
 
 // --- Its apps' updates (winget) -----------------------------------------------------------------
 
 const WINGET_ARGS = ['--accept-source-agreements', '--disable-interactivity'];
 
-function winget(args, onLine, ms) {
+// `token` (a PC-care job): the stop kills winget rather than letting an install list run to the end.
+function winget(args, onLine, ms, token = null) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -208,6 +225,8 @@ function winget(args, onLine, ms) {
     }
     let out = '';
     const timer = setTimeout(() => child.kill(), ms);
+    // the stop kills winget where it is; the subscription goes away with the child
+    const off = token?.onCancel?.(() => child.kill()) || (() => {});
     child.stdout.on('data', (chunk) => {
       const text = chunk.toString('utf8');
       out += text;
@@ -215,10 +234,12 @@ function winget(args, onLine, ms) {
     });
     child.on('error', () => {
       clearTimeout(timer);
+      off();
       resolve(null); // no winget on this PC
     });
     child.on('close', () => {
       clearTimeout(timer);
+      off();
       resolve(out);
     });
   });
@@ -226,8 +247,8 @@ function winget(args, onLine, ms) {
 
 // What has an update: [{ name, id, version, available }], or null without winget. winget prints a
 // table in your language: its columns are found from where its header's words start.
-async function updates() {
-  const out = await winget(['upgrade', ...WINGET_ARGS], null, 90000);
+async function updates({ token = null } = {}) {
+  const out = await winget(['upgrade', ...WINGET_ARGS], null, 90000, token);
   if (out == null) return null;
   const lines = out.split(/\r?\n/).map((l) => l.replace(/^[\s\S]*\r/, '').replace(/\s+$/, '')); // its spinner, redrawn with \r
   const rule = lines.findIndex((l) => /^-{10,}$/.test(l));
@@ -244,14 +265,17 @@ async function updates() {
 }
 
 // Every update installed (each installer as winget runs it: Windows may ask you to allow one).
-// onStep({ at, of, id }) as it goes; then what's still left: { left: [names] }.
-async function updateAll(onStep = () => {}) {
+// onStep({ at, of, id }) as it goes; then what's still left: { left: [names] }. The stop kills
+// winget where it is: the installs already done stay done, and nothing new starts.
+async function updateAll(onStep = () => {}, { token = null } = {}) {
+  if (token && !token.shouldContinue()) return { left: [], cancelled: true };
   await winget(['upgrade', '--all', '--silent', '--accept-package-agreements', ...WINGET_ARGS], (line) => {
     const step = /^\((\d+)\/(\d+)\)[^[]*(?:\[([^\]]+)\])?/.exec(line); // "(2/5) Trouvé Discord [Discord.Discord]"
     if (step) onStep({ at: Number(step[1]), of: Number(step[2]), id: step[3] || '' });
-  }, 45 * 60 * 1000);
+  }, 45 * 60 * 1000, token);
+  if (token && !token.shouldContinue()) return { left: [], cancelled: true };
   const left = await updates();
-  return { left: (left || []).map((u) => u.name) };
+  return { left: (left || []).map((u) => u.name), cancelled: false };
 }
 
 // --- The same file twice ---------------------------------------------------------------------
@@ -283,13 +307,14 @@ const hashOf = (file, bytes) => new Promise((resolve) => {
 let lastLook = null; // { where, at, groups }: what she found, for her button a moment later
 const FRESH = 10 * 60 * 1000;
 
-async function duplicates(where = 'pictures', onStep = () => {}) {
+async function duplicates(where = 'pictures', onStep = () => {}, { token = null } = {}) {
   const media = where === 'pictures' || where === 'videos';
   const files = (await Promise.all(folderOf(where).map((d) => walk(d, (p, s) => s.size >= 10 * 1024 && (!media || MEDIA.test(p)), { ms: 60000 })))).flat();
   const bySize = groups(files, (f) => f.size);
   const groupsFound = [];
   let done = 0;
   for (const same of bySize) {
+    if (token && !token.shouldContinue()) return groupsFound; // (what was looked at so far: not kept as the last look)
     for (const start of groups(await withKey(same, (f) => hashOf(f.path, 64 * 1024)), (f) => f.key)) {
       for (const whole of groups(await withKey(start, (f) => hashOf(f.path)), (f) => f.key)) {
         groupsFound.push({ size: whole[0].size, files: whole.sort((a, b) => a.mtime - b.mtime).map((f) => f.path) });
@@ -316,20 +341,21 @@ const withKey = async (list, key) => Promise.all(list.map(async (f) => ({ ...f, 
 
 // The copies she found to the recycle bin, the oldest of each kept (looked for again if that was a
 // while ago; a group with a file changed since is left alone)
-async function trashDuplicates(where) {
-  const look = lastLook?.where === where && Date.now() - lastLook.at < FRESH ? lastLook.groups : await duplicates(where);
+async function trashDuplicates(where, { token = null } = {}) {
+  const look = lastLook?.where === where && Date.now() - lastLook.at < FRESH ? lastLook.groups : await duplicates(where, () => {}, { token });
   let count = 0;
   let freed = 0;
   for (const group of look) {
     if (!group.files.every((f) => fs.statSync(f, { throwIfNoEntry: false })?.size === group.size)) continue;
     for (const copy of group.files.slice(1)) {
+      if (token && !token.shouldContinue()) return { count, freed, cancelled: true };
       if (await shell.trashItem(copy).then(() => true, () => false)) {
         count++;
         freed += group.size;
       }
     }
   }
-  return { count, freed };
+  return { count, freed, cancelled: false };
 }
 
 // --- Why the internet is down --------------------------------------------------------------------

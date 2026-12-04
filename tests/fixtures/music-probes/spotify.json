@@ -1,0 +1,19 @@
+{
+  "note": "Shape of a probe read from a playing track in the open.spotify.com web player (macOS Chrome): Media Session metadata with every artwork size the page publishes, and the <video> element the web player really plays through.",
+  "probe": {
+    "version": 2,
+    "title": "Consume",
+    "artist": "Chase Atlantic",
+    "album": "Beauty in Death",
+    "artwork": [
+      { "src": "https://i.scdn.co/image/ab67616d00004851f0e1f0e1f0e1f0e1f0e1f0e1", "sizes": "64x64" },
+      { "src": "https://i.scdn.co/image/ab67616d00001e02f0e1f0e1f0e1f0e1f0e1f0e1", "sizes": "300x300" },
+      { "src": "https://i.scdn.co/image/ab67616d0000b273f0e1f0e1f0e1f0e1f0e1f0e1", "sizes": "640x640" }
+    ],
+    "playing": true,
+    "playbackState": "playing",
+    "position": 61.24,
+    "duration": 213.4,
+    "element": "video"
+  }
+}

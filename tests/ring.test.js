@@ -556,7 +556,10 @@ test('mod import and management are in the Mods tab, not Colours', async () => {
       cfg: { colourTheme: 'classic' },
       state: {},
       host: {
-        modsList: async () => ({ ok: true, mods: [{ id: 'party-hat', name: 'Party Hat', kind: 'appearance', enabled: false }] }),
+        modsList: async () => ({ ok: true, mods: [
+          { id: 'party-hat', name: 'Party Hat', kind: 'appearance', enabled: false },
+          { id: 'chill', name: 'Chill', kind: 'music', enabled: false, trackCount: 3, preview: { kind: 'music', trackCount: 3 } },
+        ] }),
       },
       actions: { run() {} },
       set() {},
@@ -574,6 +577,17 @@ test('mod import and management are in the Mods tab, not Colours', async () => {
     assert.match(textOf(mods), /Create accessory mode/);
     assert.match(textOf(mods), /Appearance mods/);
     assert.match(textOf(mods), /Party Hat/);
+
+    // Her cut-out previews a mode that changes how she looks; a music mode changes nothing, so its
+    // card carries no picture of her at all (only its name and track count).
+    const withClass = (node, name, out = []) => {
+      if (!node || typeof node !== 'object') return out;
+      if (String(node.className || '').split(' ').includes(name)) out.push(node);
+      for (const child of node.children || []) withClass(child, name, out);
+      return out;
+    };
+    assert.match(textOf(mods), /Chill · 3 tracks/, 'the music mode is still listed');
+    assert.equal(withClass(mods, 'ring__mod-preview-base').length, 1, 'only the appearance mode previews her');
   } finally {
     globalThis.document = previousDocument;
   }
@@ -603,6 +617,13 @@ test('circular menu character tab renders explicit emotional log and supports in
     };
     const { TABS } = await load('ring-tabs.js');
     const { lifeLines } = await load('lines-life.js');
+    // Every switch the card shows has a word in her three languages.
+    for (const language of ['fr', 'en', 'ru']) {
+      const words = lifeLines(language).ring.character;
+      for (const key of ['pcReact', 'breaks', 'life', 'musicAware', 'dj', 'learn']) {
+        assert.ok(typeof words[key] === 'string' && words[key], `${language}: ${key}`);
+      }
+    }
     let calmed = false;
     let jealCleared = false;
     const configPatches = [];
@@ -610,7 +631,7 @@ test('circular menu character tab renders explicit emotional log and supports in
     const ctx = {
       t: lifeLines('fr').ring,
       lang: 'fr',
-      cfg: { emotions: true, jealous: true, closePages: true },
+      cfg: { emotions: true, jealous: true, closePages: true, pcReact: true, breaks: false },
       host: { platform: 'win32' },
       state: {},
       heart: {
@@ -661,6 +682,10 @@ test('circular menu character tab renders explicit emotional log and supports in
     assert.equal(jealousyToggle.disabled, false);
     assert.equal(closePagesToggle.attributes['aria-checked'], 'true');
     assert.equal(closePagesToggle.disabled, false);
+
+    // The two switches her tray menu also shows read the same config keys here: one state, two menus.
+    assert.equal(findControl(rendered, ctx.t.character.pcReact).attributes['aria-checked'], 'true');
+    assert.equal(findControl(rendered, ctx.t.character.breaks).attributes['aria-checked'], 'false');
 
     ctx.host.platform = 'darwin';
     const macPlatform = TABS.character.render(ctx);
@@ -854,4 +879,103 @@ test('her circular menu cannot be opened while she is a hologram', async () => {
     if (previous.window) globalThis.window = previous.window;
     else delete globalThis.window;
   }
+});
+
+// ---- the keyboard on the ring (A7) ----
+
+function fakeSector(tab) {
+  const classes = new Set();
+  const attrs = new Map();
+  const handlers = new Map();
+  return {
+    dataset: { tab },
+    focused: false,
+    classList: {
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name),
+      contains: (name) => classes.has(name),
+      toggle(name, on) {
+        if (on === undefined) return classes.has(name) ? classes.delete(name) : classes.add(name);
+        if (on) classes.add(name); else classes.delete(name);
+      },
+    },
+    getAttribute: (name) => (attrs.has(name) ? attrs.get(name) : null),
+    setAttribute: (name, value) => attrs.set(name, String(value)),
+    removeAttribute: (name) => attrs.delete(name),
+    addEventListener(type, fn) {
+      if (!handlers.has(type)) handlers.set(type, []);
+      handlers.get(type).push(fn);
+    },
+    blur() { for (const fn of handlers.get('blur') || []) fn(); },
+    focus() { this.focused = true; },
+  };
+}
+
+test('the ring\'s keys: arrows go round the sectors, Home and End to its ends', async () => {
+  const { ringKeyTarget } = await load('ring.js');
+  const tabs = ['bond', 'brain', 'mic', 'senses'];
+  assert.equal(ringKeyTarget({ key: 'ArrowRight', tabs, tab: 'bond' }), 'brain');
+  assert.equal(ringKeyTarget({ key: 'ArrowDown', tabs, tab: 'bond' }), 'brain');
+  assert.equal(ringKeyTarget({ key: 'ArrowRight', tabs, tab: 'senses' }), 'bond', 'round the end');
+  assert.equal(ringKeyTarget({ key: 'ArrowLeft', tabs, tab: 'bond' }), 'senses');
+  assert.equal(ringKeyTarget({ key: 'ArrowUp', tabs, tab: 'brain' }), 'bond');
+  assert.equal(ringKeyTarget({ key: 'Home', tabs, tab: 'mic' }), 'bond');
+  assert.equal(ringKeyTarget({ key: 'End', tabs, tab: 'bond' }), 'senses');
+  assert.equal(ringKeyTarget({ key: 'Tab', tabs, tab: 'bond' }), null, 'Tab is not the ring\'s: it goes into the card');
+  assert.equal(ringKeyTarget({ key: 'Enter', tabs, tab: 'bond' }), null, 'Enter opens the focused sector');
+  assert.equal(ringKeyTarget({ key: 'Escape', tabs, tab: 'bond' }), null, 'Escape closes the ring');
+  assert.equal(ringKeyTarget({ key: 'ArrowRight', tabs, tab: 'gone' }), 'brain', 'a tab that is no longer there starts at the top');
+  assert.equal(ringKeyTarget({ key: 'ArrowRight', tabs: [], tab: 'bond' }), null);
+  assert.equal(ringKeyTarget({ key: 'ArrowRight', tabs: null, tab: 'bond' }), null);
+});
+
+test('a form in a card keeps its own keys, anything else is the ring\'s', async () => {
+  const { Ring } = await load('ring.js');
+  const ring = Object.create(Ring.prototype);
+  assert.equal(ring.isTyping({ tagName: 'INPUT' }), true);
+  assert.equal(ring.isTyping({ tagName: 'TEXTAREA' }), true);
+  assert.equal(ring.isTyping({ tagName: 'SELECT' }), true);
+  assert.equal(ring.isTyping({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(ring.isTyping({ tagName: 'BUTTON' }), false);
+  assert.equal(ring.isTyping({ tagName: 'svg' }), false);
+  assert.equal(ring.isTyping(null), false);
+});
+
+test('the ring is one tab stop: the open sector is the one Tab lands on, and it says so', async () => {
+  const { Ring } = await load('ring.js');
+  const tabs = ['bond', 'brain', 'mic', 'senses', 'character', 'colours', 'mods', 'voice', 'more', 'chat'];
+  const sectors = tabs.map(fakeSector);
+  const ring = Object.create(Ring.prototype);
+  ring.root = { querySelectorAll: (selector) => (selector === '.ring__sector' ? sectors : []) };
+
+  ring.markSelected('voice');
+  for (const sector of sectors) {
+    const on = sector.dataset.tab === 'voice';
+    assert.equal(sector.getAttribute('tabindex'), on ? '0' : '-1', `one stop: ${sector.dataset.tab}`);
+    assert.equal(sector.getAttribute('aria-current'), on ? 'true' : null, `what is read out: ${sector.dataset.tab}`);
+    assert.equal(sector.classList.contains('is-on'), on, `what is lit: ${sector.dataset.tab}`);
+  }
+  assert.equal(sectors.filter((s) => s.getAttribute('tabindex') === '0').length, 1, 'never two stops for one ring');
+});
+
+test('the sector the keyboard moved to takes the keyboard, and shows it until it is left', async () => {
+  const { Ring } = await load('ring.js');
+  const brain = fakeSector('brain');
+  const asked = [];
+  const ring = Object.create(Ring.prototype);
+  ring.focused = false;
+  ring.host = { focusOverlay: (on) => asked.push(on) };
+  ring.root = { querySelector: (selector) => (selector === '.ring__sector[data-tab="brain"]' ? brain : null) };
+
+  ring.focusSector('brain');
+  assert.deepEqual(asked, [true], 'the overlay takes the keyboard only when a key is used');
+  assert.equal(ring.focused, true, 'and gives it back when the ring closes');
+  assert.equal(brain.focused, true);
+  assert.equal(brain.classList.contains('is-kbd'), true, 'the sector you are on is visible');
+  brain.blur();
+  assert.equal(brain.classList.contains('is-kbd'), false, 'the mark goes when it is left');
+
+  ring.root = { querySelector: () => null };
+  ring.focusSector('gone'); // (nothing to focus: no throw, no keyboard taken)
+  assert.deepEqual(asked, [true]);
 });

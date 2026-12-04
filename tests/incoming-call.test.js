@@ -40,10 +40,13 @@ function fixture() {
   return { call, handlers, listeners, commands, windows, overlayWebContents };
 }
 
-test('the menu label exists in French and sits immediately above Talk to her', () => {
+test('the menu label exists in French and sits in the Interaction section, under Talk to her', () => {
   assert.equal(TRAY.fr.incomingCall, 'Recevoir un appel de Capri');
   const main = fs.readFileSync(path.join(__dirname, '../src/main/main.js'), 'utf8');
-  assert.match(main, /label: t\.incomingCall, click: \(\) => incomingCall\.show\(\) \},\s*\{ label: t\.talk/);
+  const section = main.indexOf('const interactionItems = [');
+  const talk = main.indexOf('{ label: t.talk,', section);
+  const call = main.indexOf('{ label: t.incomingCall, click: () => incomingCall.show() },', section);
+  assert.ok(section >= 0 && talk >= 0 && call > talk, 'the call entry sits under Talk to her, in the same section');
 });
 
 test('the incoming screen references both required assets and supports a ringtone activation fallback', () => {

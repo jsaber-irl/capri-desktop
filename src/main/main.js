@@ -12,7 +12,8 @@ const {
   clipboard, ClipboardItem, dialog, powerMonitor,
 } = require('electron');
 const packageInfo = require('../../package.json');
-const { checkboxState } = require('./menu-state');
+const { checkboxState, platformAvailable, platformCheckbox } = require('./menu-state');
+const { trayTemplate, platformNote } = require('./tray-sections');
 const { devLog } = require('./logger');
 
 const config = require('./config');
@@ -45,9 +46,11 @@ const { AUTOMATION_TARGETS, createMacPermissionsWindow, macPermissionsMenuItem, 
 const { createIncomingCall } = require('./incoming-call');
 const { createChessWindow } = require('./chess-window');
 const { createGamesWindow } = require('./games-window');
+const { createGameCommandsWindow } = require('./game-commands-window');
 const { createDrawWindow } = require('./draw-window');
 const { createComputerControl } = require('./computer-control');
 const { createZonePicker } = require('./zone-picker');
+const { createVoiceDiagnostics } = require('./voice-diagnostics');
 const { createActionGuard, DEFAULT_PROFILE: DEFAULT_ACTION_PROFILE, refusalMessage } = require('./action-guard');
 const { actionMenuItems } = require('./action-menu');
 const { moverRefusal } = require('./refusals');
@@ -58,10 +61,12 @@ const { createPrivacyTools } = require('./privacy-tools');
 const { createMusicPlayer } = require('./music-player');
 const { createTranslationWindow } = require('./translation-window');
 const { createDataMods } = require('./data-mods');
+const { createSkins } = require('./skins');
 const { createVersionWindow } = require('./version-window');
 const { createUpdateManager } = require('./update-manager');
 const { runUpdateHelper, recordFailure } = require('./update-helper');
 const { createStructuredMemory } = require('./structured-memory');
+const { createScreenMemory } = require('./screen-memory');
 const { translatePage } = require('./translation-page');
 const { translateDocument } = require('./translation-document');
 const { readActivePage } = require('./active-page');
@@ -164,6 +169,18 @@ function dataModsNow() {
     projectModsDir: app.isPackaged ? null : path.join(app.getAppPath(), 'mods'),
   });
 }
+// Her appearance skins: PNG layers over the mascot, one active at a time (skins.js, data only).
+let skins = null;
+function skinsNow() {
+  return skins ||= createSkins({ userData: app.getPath('userData') });
+}
+// A skin change reaches the overlay twice: the Mods tab refreshes its list, and the mascot repaints
+// with (or without) the active skin's layers.
+function skinsChanged() {
+  const next = rendererConfig();
+  toOverlay('mods:changed', next);
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('capri:config', next);
+}
 function stageDataModImport(file) {
   const manager = dataModsNow();
   const duplicate = manager.findDuplicate(file);
@@ -220,6 +237,8 @@ const farewell = createFarewell({
 });
 // (a message to the overlay once its window is gone, while she is quitting, would throw)
 const toOverlay = (channel, payload) => { if (overlay && !overlay.isDestroyed()) overlay.webContents.send(channel, payload); };
+// Who may speak for her overlay, for the modules created before the IPC block below.
+const isOverlaySender = (event) => Boolean(overlay && !overlay.isDestroyed() && event.sender === overlay.webContents && event.senderFrame === overlay.webContents.mainFrame);
 const incomingCall = createIncomingCall({
   BrowserWindow, ipcMain, preload: path.join(__dirname, '..', 'preload.js'),
   protocolUrl: 'capri://app/src/renderer/call.html', sendCommand, screen,
@@ -233,8 +252,14 @@ const chessWindow = createChessWindow({
   lang: () => resolveLang(config.load().lang),
   getCommandWebContents: () => overlay?.webContents,
   onReaction: (event) => toOverlay('games:reaction', event),
+  reactionsEnabled: () => config.load().gameReactions !== false,
 });
-const gamesWindow = createGamesWindow({ BrowserWindow, ipcMain, screen, lang: () => resolveLang(config.load().lang), preload: path.join(__dirname, '..', 'games-preload.js'), onReaction: (event) => toOverlay('games:reaction', event) });
+const gamesWindow = createGamesWindow({ BrowserWindow, ipcMain, screen, lang: () => resolveLang(config.load().lang), preload: path.join(__dirname, '..', 'games-preload.js'), onReaction: (event) => toOverlay('games:reaction', event), reactionsEnabled: () => config.load().gameReactions !== false });
+// What each local game answers to, and her reaction switch: one small window, one config value.
+const gameCommandsWindow = createGameCommandsWindow({
+  BrowserWindow, ipcMain, preload: path.join(__dirname, '..', 'game-commands-preload.js'), config,
+  lang: () => resolveLang(config.load().lang), isOverlay: isOverlaySender,
+});
 const drawWindow = createDrawWindow({ BrowserWindow, ipcMain, dialog, preload: path.join(__dirname, '..', 'draw-preload.js'), userData: app.getPath('userData'), llm, config: { load: () => { const cfg = config.load(); return { ...llmConfig(cfg), lang: resolveLang(cfg.lang) }; } }, nativeImage, onStarted: () => {
   if (!overlay || overlay.isDestroyed()) return false;
   sendCommand('drawingStarted');
@@ -255,6 +280,9 @@ const actionGuard = createActionGuard({
   exclusions: config.load().actionExclusions,
   // No stretch of allowed actions lasts forever: after this many minutes the user resumes.
   sessionMinutes: config.load().actionMaxMinutes,
+  // The same stop ends the PC-care jobs running now (cleaning, updates, a setup, game mode): they
+  // are interrupted between two steps and never pick themselves back up.
+  onStop: () => { try { system.cancelJobs(); } catch {} },
 });
 const actionJournalWindow = createActionJournalWindow({
   BrowserWindow,
@@ -303,6 +331,33 @@ const piper = new Piper({
   is64: hardware.systemIs64(),
 });
 piper.on('change', (status) => toOverlay('piper:status', status));
+// How her voice is doing, kept between runs (voice-diagnostics.js): the line of the report she copies,
+// the panel of her voice settings, and the fallback that panel offers. Local, bounded, codes only.
+const voiceDiagnostics = createVoiceDiagnostics({ userData: app.getPath('userData') });
+piper.setDiagnostics(voiceDiagnostics);
+chatterbox.setDiagnostics(voiceDiagnostics);
+// Everything her voice panel and her reports show about the voice. The cache it measures is only the
+// two folders she made under her own data directory.
+function voiceReport() {
+  const cfg = config.load();
+  const data = app.getPath('userData');
+  return voiceDiagnostics.report({
+    cfg,
+    keys: cfg.apiKeys || {},
+    piper: piper.status(),
+    chatterbox: chatterbox.status(),
+    cacheDirs: [path.join(data, 'piper'), path.join(data, 'chatterbox')],
+  });
+}
+// The voice offered when the picked engine cannot speak: a configuration change, and nothing else.
+function applyVoiceFallback(engine) {
+  if (!['piper', 'system', 'chatterbox'].includes(engine)) return { ok: false, error: 'invalid' };
+  const cfg = config.load();
+  const patch = { ttsEngine: engine };
+  if (!cfg.voiceMode || cfg.voiceMode === 'off') patch.voiceMode = 'chat';
+  updateConfig(patch);
+  return { ok: true, engine };
+}
 // A look at this PC (hardware.js). It is kept for two weeks (PowerShell takes a second or two, and this PC does
 // not change), unless she is asked to look again; the free space of the disk is measured every time.
 const LOOK_KEEPS = 14 * 24 * 3600 * 1000;
@@ -347,6 +402,8 @@ const theCleanup = () => (cleanupTool ||= new Cleanup({
   cfg: () => config.load(),
   save: (patch) => updateConfig(patch),
   installed,
+  // which sentence a refusal is said in (refusals.js): the same one the rest of Capri uses
+  lang: () => resolveLang(config.load().lang),
   ollamaApi: { list: () => ollama.list(), remove: (name) => ollama.remove(name) },
   ollamaHost,
   chatterbox,
@@ -385,8 +442,8 @@ let handstandActive = false;
 let windowDetection = { ok: true, windows: [] };
 let mover = null; // moves the window she has taken over (mover.js)
 // One stop for every desktop action: the pending click, the moving cursor, the
-// guard, and a window she is holding (mover.stop puts it back where it was).
-// PC-care jobs cannot be interrupted safely mid-run and keep their confirmation.
+// guard, a window she is holding (mover.stop puts it back where it was) and the
+// PC-care jobs running now (system.cancelJobs, through the guard's onStop).
 function stopDesktopActions() {
   try { mover?.stop(); } catch {}
   computerControlWindow.stop();
@@ -558,6 +615,8 @@ const musicPlayer = createMusicPlayer({
   listMedia: () => musicControl.list(),
   getLibrary: () => dataModsNow().musicLibrary(),
   tabAction: mediaTabAction,
+  // The card asks for one close: the verified media-tab adapter answers, and never another tab.
+  closeMediaTab: (request) => browserTabCloser.closeMedia(request),
   getPreferences: () => {
     const cfg = config.load();
     return {
@@ -647,6 +706,9 @@ let restLevel = 'awake'; // how deeply she rests (rest()): 'awake', 'sleep' or '
 
 const userSoundsDir = () => path.join(app.getPath('userData'), 'sounds');
 const structuredMemory = createStructuredMemory({ file: path.join(app.getPath('userData'), 'structured-memory.json') });
+// Her explicit screen memory: a screenshot you asked to keep, from the data window. Nothing writes
+// here on a timer or from the periodic vision flow.
+const screenMemory = createScreenMemory({ userData: app.getPath('userData') });
 
 // Her memory of your chats, across restarts: { history: [{ role, content }], claude: Claude Code's session }
 const memoryFile = () => path.join(app.getPath('userData'), 'memory.json');
@@ -689,7 +751,10 @@ function forgetChats() {
   sendCommand('forget');
 }
 const privacyTools = createPrivacyTools({
-  userData: app.getPath('userData'), structuredMemory, config, readMemory, readBond,
+  userData: app.getPath('userData'), structuredMemory, screenMemory, config, readMemory, readBond,
+  // One frame from her existing capture service, with her own window out of the shot. The macOS
+  // screen-recording permission check lives in screen.js, the same gate the vision flow uses.
+  captureScreen: () => vision.grab({ displayId: config.load().follow !== false ? targetDisplay().id : config.load().displayId, hideOverlay: hideOverlayForShot }),
   writeMemory: saveMemory,
   clearConversations: forgetChats,
   clearBond: () => { saveBond(null); sendCommand('reloadBond'); },
@@ -842,6 +907,8 @@ function rearmOverlay() {
   if (!overlay || overlay.isDestroyed()) return;
   overlay.setIgnoreMouseEvents(false);
   overlay.setIgnoreMouseEvents(true, { forward: true });
+  // Re-arming must never make her clickable while click-through is on.
+  if (config.load().clickThrough === true) overlay.setIgnoreMouseEvents(true, { forward: true });
   overlay.setAlwaysOnTop(true, 'screen-saver');
   fitOverlay();
   sendCommand('rearmed'); // click-through again: she waits for the pointer to be on her
@@ -894,6 +961,8 @@ function createOverlay() {
 
   overlay.setAlwaysOnTop(true, 'screen-saver');
   overlay.setIgnoreMouseEvents(true, { forward: true });
+  // A click-through setting survives a restart: it is put back before she can be clicked at all.
+  if (config.load().clickThrough === true) applyClickThrough();
   overlay.loadURL('capri://app/src/renderer/index.html');
   // always shown: put away, she's still there as her biochip in the corner. Sized again first:
   // Windows keeps a new window inside the work area, and resting on the taskbar it covers it too.
@@ -931,6 +1000,29 @@ function setHologram(on) {
   const hologram = Boolean(on);
   if (hologram && !config.load().visible) toggleVisible(true);
   updateConfig({ hologram });
+}
+
+// Click-through: every click goes to the window under her, so she can be watched while the page
+// beneath keeps working. This is not Hologram — a hologram is asleep and silent, whereas here she
+// keeps living, only the mouse passes through. Because her own window cannot be clicked while it
+// is on, the tray and Ctrl+Alt+T always offer the way back; disabling restores her ordinary
+// click-through window (clicks on her heard again, the overlay re-arming its hover as before).
+function setClickThrough(on) {
+  const clickThrough = Boolean(on);
+  updateConfig({ clickThrough });
+  applyClickThrough();
+  rebuildTray();
+}
+
+function applyClickThrough() {
+  if (!overlay || overlay.isDestroyed()) return;
+  if (config.load().clickThrough === true) {
+    overlay.setIgnoreMouseEvents(true, { forward: true });
+    return;
+  }
+  overlay.setIgnoreMouseEvents(false);
+  overlay.setIgnoreMouseEvents(true, { forward: true });
+  sendCommand('rearmed'); // her window listens to the pointer again
 }
 
 function playDemo() {
@@ -1152,6 +1244,14 @@ function resolveLang(setting) {
   return 'en';
 }
 
+// One short line in her three languages, for what Main writes itself (a dialog title, a menu line
+// built outside the tray): the same order as the renderer's text3 and the terminal's tr. Defined
+// here, at module level, so an IPC handler outside buildTray can use it too.
+function text3(fr, en, ru) {
+  const lang = resolveLang(config.load().lang);
+  return lang === 'en' ? en : lang === 'ru' ? ru : fr;
+}
+
 // What the overlay gets: `lang` is the resolved one, `langSetting` what the user picked.
 /** Produit la configuration Renderer sans transmettre les valeurs des clés API. */
 function rendererConfig() {
@@ -1162,6 +1262,7 @@ function rendererConfig() {
     dataMod: active?.palette ? { id: active.paletteId || active.id, palette: active.palette } : null,
     appearanceMod: active?.appearance ? { id: active.appearanceId || active.id, appearance: active.appearance } : null,
     appearanceMods: active?.appearances || [],
+    activeSkin: skinsNow().summary(), // { id, name, layers }: the layer images come on demand
     keys: Object.keys(apiKeys || {}),
     assistant: activeAssistant().id,
     lang: resolveLang(cfg.lang),
@@ -1368,7 +1469,9 @@ function buildTray() {
     [key, typeof value === 'string' && watched.id !== 'claude' ? value.replaceAll('Claude Code', watched.name) : value]));
 
   const lang = resolveLang(cfg.lang);
-  const text3 = (fr, en, ru) => lang === 'en' ? en : lang === 'ru' ? ru : fr;
+  // What this system has an adapter for. An item whose platform is missing says so instead of
+  // offering a switch that would do nothing (menu-state.js holds the table).
+  const can = (feature) => platformAvailable(process.platform, feature);
   const mJournalStartedAt = moodState?.moodStartedAt || Date.now();
   const mMoodName = (moodState && t.moods[moodState.mood]) || moodState?.mood || t.moods.calm;
   const mMoodLevel = moodState?.level ? ` (${Math.round(moodState.level * 100)}%)` : '';
@@ -1408,7 +1511,7 @@ function buildTray() {
     { label: `  ${t.reasonLabel} : ${jReasonLabel}`, enabled: false },
     { label: t.cancelJealousy, enabled: Boolean(jData.canCancel && cfg.jealous !== false), click: () => sendCommand('clearJealousy') },
     { label: t.jealousyToggle, type: 'checkbox', checked: cfg.jealous !== false, click: (item) => updateConfig({ jealous: item.checked }) },
-    { label: t.closePages, type: 'checkbox', checked: process.platform === 'win32' && cfg.jealous !== false && cfg.closePages !== false, enabled: cfg.jealous !== false && process.platform === 'win32', click: (item) => updateConfig({ closePages: item.checked }) },
+    { label: t.closePages, type: 'checkbox', ...checkboxState(cfg.jealous !== false && can('tabClosing'), cfg.closePages !== false), click: (item) => updateConfig({ closePages: item.checked }) },
   ];
 
   const screens = displays();
@@ -1441,7 +1544,7 @@ function buildTray() {
           { label: t.handstandNone, enabled: false },
           { label: t.handstandPermission, click: () => macPermissions?.show() },
         ]
-        : [{ label: t.handstandNone, enabled: false }];
+        : [{ label: process.platform === 'win32' ? t.handstandNone : t.handstandUnsupported, enabled: false }];
   handstandItems.push({ type: 'separator' }, { label: t.stopHandstand, enabled: handstandActive, click: () => sendCommand('stopHandstand') });
   // A window to sit on, chosen here rather than waited for: she only goes where there is room above it.
   const sitItems = detectedWindows.length
@@ -1489,11 +1592,36 @@ function buildTray() {
     { label: t.voiceSetup, click: () => sendCommand('setupVoice') },
     { label: t.voiceTest, click: () => sendCommand('testVoice') },
   ];
+  // Her eyes: the permission, the immediate look, and the two models behind them. Named once and
+  // used once, in the AI section.
+  const visionItems = [
+    { label: text3('L’autoriser à voir mon écran','Allow Capri to see my screen','Разрешить Capri видеть мой экран'), type: 'checkbox', checked: cfg.vision === true, click: (item) => updateConfig({ vision: item.checked }) },
+    { label: t.lookNow, enabled: cfg.vision === true, click: () => sendCommand('lookNow') },
+    { type: 'separator' },
+    { label: text3('Modèle de vision…','Vision model…','Модель зрения…'), click: () => sendCommand('setupVision') },
+    { label: text3('Reconnaissance vocale…','Speech recognition…','Распознавание речи…'), click: () => sendCommand('setupEars') },
+  ];
+  const chatModelItems = [
+    { label: t.aiSetup, click: () => sendCommand('setupChat') }, { type: 'separator' },
+    ...Object.entries(llm.PROVIDERS).map(([provider, p]) => ({ label: p.label, type: 'radio', checked: cfg.provider === provider, click: () => pickProvider(provider) })),
+    { type: 'separator' },
+    ...(chatModels?.length ? chatModels.map((name) => ({ label: llm.modelLabel(cfg.provider, name), type: 'radio', checked: name === pickModel(cfg), click: () => updateConfig({ chatModel: name }) })) : [{ label: (chatError || t.noOllama).slice(0, 80), enabled: false }]),
+    ...(cfg.provider === 'claude' ? [{ type: 'separator' }, { label: `Claude Code: ${cfg.claudeCwd || app.getPath('home')}`, click: pickClaudeFolder }, { label: 'Claude Code permissions', submenu: llm.CLAUDE_MODES.map((mode) => ({ label: mode, type: 'radio', checked: cfg.claudeMode === mode, click: () => updateConfig({ claudeMode: mode }) })) }] : []),
+    { label: t.forget, click: forgetChats }, { label: t.apiKey, click: () => sendCommand('setupKey') },
+  ];
+  const watchItems = [
+    ...Object.entries(ASSISTANTS).map(([id, { name }]) => ({ label: name, type: 'radio', checked: cfg.claude && watched.id === id, click: () => { const other = watched.id !== id; updateConfig({ claude: true, assistant: id, ...(other && { linked: false, welcomed: false }) }); if (other) sendCommand('assistantChanged'); } })),
+    { label: t.watchNone, type: 'radio', checked: !cfg.claude, click: () => updateConfig({ claude: false }) },
+  ];
+  const hooksItems = cfg.claude ? [
+    hookState.installed ? { label: t.hooksOnFor ? t.hooksOnFor(watched.name) : t.hooksOn, enabled: false } : { label: t.hooksOffFor ? t.hooksOffFor(watched.name) : t.hooksOff, click: () => runHooks('install') },
+    ...(hookState.installed ? [{ label: t.hooksRemoveFor ? t.hooksRemoveFor(watched.name) : t.hooksRemove, click: () => runHooks('uninstall') }] : []),
+  ] : [];
   const characterItems = [
     { label: t.emotions, type: 'checkbox', checked: cfg.emotions !== false, click: (item) => updateConfig({ emotions: item.checked }) },
     { label: t.life, type: 'checkbox', checked: cfg.life !== false, click: (item) => updateConfig({ life: item.checked }) },
-    { label: t.musicAware, type: 'checkbox', ...checkboxState(process.platform === 'win32', cfg.musicAware !== false), click: (item) => updateConfig({ musicAware: item.checked }) },
-    { label: t.dj, type: 'checkbox', ...checkboxState(process.platform === 'win32' && cfg.musicAware !== false, cfg.dj !== false), click: (item) => updateConfig({ dj: item.checked }) },
+    { label: t.musicAware, type: 'checkbox', ...platformCheckbox(process.platform, 'musicAwareness', cfg.musicAware !== false), click: (item) => updateConfig({ musicAware: item.checked }) },
+    { label: t.dj, type: 'checkbox', ...checkboxState(can('musicAwareness') && cfg.musicAware !== false, cfg.dj !== false), click: (item) => updateConfig({ dj: item.checked }) },
     { label: t.pcReact, type: 'checkbox', checked: cfg.pcReact !== false, click: (item) => updateConfig({ pcReact: item.checked }) },
     { label: t.breaks, type: 'checkbox', checked: cfg.breaks !== false, click: (item) => updateConfig({ breaks: item.checked }) },
     { type: 'separator' },
@@ -1507,6 +1635,17 @@ function buildTray() {
     { label: t.converse, type: 'checkbox', ...checkboxState(cfg.ears === true, cfg.converse === true), click: (item) => updateConfig({ converse: item.checked }) },
     { label: `${t.pushToTalk}: ${prettyKey(cfg.pushToTalk)}`, enabled: false },
   ];
+  // Her hands work other applications through the desktop adapters, which exist on Windows only:
+  // elsewhere the submenu says so instead of offering a switch that would do nothing.
+  const handItems = can('windowHands') ? [
+    { label: t.handsOn, type: 'checkbox', ...platformCheckbox(process.platform, 'windowHands', cfg.hands === true), click: (item) => updateConfig({ hands: item.checked }) },
+    { label: t.handsType, type: 'checkbox', ...checkboxState(can('typingHands') && cfg.hands === true, cfg.handsType !== false), click: (item) => updateConfig({ handsType: item.checked }) },
+  ] : [platformNote(t.windowsOnly)];
+  const soundItems = [
+    { label: t.mute, type: 'checkbox', checked: cfg.muted === true, click: (item) => updateConfig({ muted: item.checked }) },
+    { type: 'separator' },
+    { label: t.soundsDir, click: () => { fs.mkdirSync(userSoundsDir(), { recursive: true }); shell.openPath(userSoundsDir()); } },
+  ];
   const screenItems = [
     { label: t.screenDescription, enabled: false },
     { label: t.follow, type: 'checkbox', checked: cfg.follow !== false, click: (item) => updateConfig({ follow: item.checked }) },
@@ -1517,6 +1656,13 @@ function buildTray() {
       click: () => updateConfig({ displayId: display.id, follow: false }),
     })),
   ];
+  const sizeItems = [[t.small,0.45],[t.medium,0.6],[t.large,0.8]].map(([label, scale]) => ({ label, type: 'radio', checked: Math.abs(cfg.scale - scale) < 0.01, click: () => updateConfig({ scale }) }));
+  const themeItems = WINDOW_THEMES.map((theme) => ({ label: t[`theme${theme === 'nightcity' ? 'NightCity' : 'Classic'}`], type: 'radio', checked: (cfg.theme || 'classic') === theme, click: () => updateConfig({ theme }) }));
+  const colourItems = THEMES.map((theme) => ({ label: t.themes[theme], type: 'radio', checked: !cfg.activeDataMod && (cfg.colourTheme || 'classic') === theme, click: () => { if (cfg.activeDataMod) dataModsNow().setEnabled(cfg.activeDataMod, false); updateConfig({ activeDataMod: '', colourTheme: theme }); } }));
+  const motionItems = [['auto',t.motionAuto],['full',t.motionFull],['reduced',t.motionReduced]].map(([motion,label]) => ({ label, type: 'radio', checked: cfg.motion === motion, click: () => updateConfig({ motion, motionAsked: true }) }));
+  const restItems = [['corner', t.restCorner], ['taskbar', t.restTaskbar]].map(([rest, label]) => ({ label, type: 'radio', checked: cfg.rest === rest, click: () => updateConfig({ rest }) }));
+  const displayItems = [['auto',t.displayAuto],['gl',t.displayGl],['software',t.displaySoftware]].map(([render,label]) => ({ label, type: 'radio', checked: cfg.render === render, click: () => { if (cfg.render === render) return; config.save({ render }); config.flush(); app.relaunch(); app.exit(0); } }));
+  const languageItems = [[t.auto,'auto'],...LANGS.map((language) => [TRAY[language].name,language])].map(([label, language]) => ({ label, type: 'radio', checked: (LANGS.includes(cfg.lang) ? cfg.lang : 'auto') === language, click: () => updateConfig({ lang: language }) }));
   const modeMods = [
     { label: text3('Modifier les mods…','Edit modes…','Изменить моды…'), click: () => sendCommand('ring', { tab: 'mods' }) },
     { label: text3('Ajouter un dossier de musique…','Add a music folder…','Добавить папку с музыкой…'), click: async () => {
@@ -1574,528 +1720,156 @@ function buildTray() {
       ];
     }),
   ];
-  const generalSettingsItems = [
-    { label: t.cursor, type: 'checkbox', checked: cfg.capriCursor === true, click: (item) => updateConfig({ capriCursor: item.checked }) },
-    { label: text3('Autoriser le contrôle du bureau','Allow desktop control','Разрешить управление рабочим столом'), type: 'checkbox', checked: cfg.computerControl === true, click: (item) => { updateConfig({ computerControl: item.checked }); if (item.checked && config.load().computerControlPreview === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
-    { label: text3('Afficher l’aperçu compact en haut à droite','Show compact top-right preview','Показывать компактный предпросмотр справа вверху'), type: 'checkbox', enabled: cfg.computerControl === true, checked: cfg.computerControlPreview === true, click: (item) => { updateConfig({ computerControlPreview: item.checked }); if (item.checked && config.load().computerControl === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
-    ...actionMenuItems({
-      cfg,
-      status: actionGuard.status(),
-      text3,
-      actions: {
-        setProfile: (profile) => updateConfig({ actionProfile: profile }),
-        setMaxMinutes: (minutes) => { updateConfig({ actionMaxMinutes: minutes }); rebuildTray(); },
-        openZonePicker: () => zonePicker.open(),
-        clearZones: () => { updateConfig({ actionExclusions: [] }); rebuildTray(); },
-        undo: async () => { await actionGuard.undoLast(); rebuildTray(); },
-        toggleStop: () => {
-          if (actionGuard.stopped()) actionGuard.resume();
-          else stopDesktopActions();
-          rebuildTray();
-        },
-        openJournal: () => actionJournalWindow.show(),
-        clearJournal: () => { actionGuard.clearJournal(); rebuildTray(); },
-        undoable: actionGuard.undoable().length,
-        entries: actionGuard.entries({ limit: 3 }),
+  const actionItems = actionMenuItems({
+    cfg,
+    status: actionGuard.status(),
+    text3,
+    actions: {
+      setProfile: (profile) => updateConfig({ actionProfile: profile }),
+      setMaxMinutes: (minutes) => { updateConfig({ actionMaxMinutes: minutes }); rebuildTray(); },
+      openZonePicker: () => zonePicker.open(),
+      clearZones: () => { updateConfig({ actionExclusions: [] }); rebuildTray(); },
+      undo: async () => { await actionGuard.undoLast(); rebuildTray(); },
+      toggleStop: () => {
+        if (actionGuard.stopped()) actionGuard.resume();
+        else stopDesktopActions();
+        rebuildTray();
       },
-    }),
-    { label: text3('Gaming Mode','Gaming Mode','Игровой режим'), type: 'checkbox', checked: cfg.gamingMode === true, click: (item) => updateConfig({ gamingMode: item.checked }) },
-    { label: t.discord, submenu: [{ label: t.discordPresence, type: 'checkbox', checked: cfg.discordPresence !== false, click: (item) => updateConfig({ discordPresence: item.checked }) }] },
-    { label: t.mods, submenu: modeMods },
-  ];
-  const capricornItems = [
-    { label: t.custom, click: () => sendCommand('customize') },
-    { label: t.watch, submenu: [
-      ...Object.entries(ASSISTANTS).map(([id, { name }]) => ({ label: name, type: 'radio', checked: cfg.claude && watched.id === id, click: () => { const other = watched.id !== id; updateConfig({ claude: true, assistant: id, ...(other && { linked: false, welcomed: false }) }); if (other) sendCommand('assistantChanged'); } })),
-      { label: t.watchNone, type: 'radio', checked: !cfg.claude, click: () => updateConfig({ claude: false }) },
-    ] },
-    { label: t.theme, submenu: WINDOW_THEMES.map((theme) => ({ label: t[`theme${theme === 'nightcity' ? 'NightCity' : 'Classic'}`], type: 'radio', checked: (cfg.theme || 'classic') === theme, click: () => updateConfig({ theme }) })) },
-    { label: t.size, submenu: [[t.small,0.45],[t.medium,0.6],[t.large,0.8]].map(([label, scale]) => ({ label, type: 'radio', checked: Math.abs(cfg.scale - scale) < 0.01, click: () => updateConfig({ scale }) })) },
-    { label: t.colors, submenu: THEMES.map((theme) => ({ label: t.themes[theme], type: 'radio', checked: !cfg.activeDataMod && (cfg.colourTheme || 'classic') === theme, click: () => { if (cfg.activeDataMod) dataModsNow().setEnabled(cfg.activeDataMod, false); updateConfig({ activeDataMod: '', colourTheme: theme }); } })) },
-    { label: text3('Vision','Vision','Зрение'), submenu: [
-      { label: text3('L’autoriser à voir mon écran','Allow Capri to see my screen','Разрешить Capri видеть мой экран'), type: 'checkbox', checked: cfg.vision === true, click: (item) => updateConfig({ vision: item.checked }) },
-      { label: t.lookNow, enabled: cfg.vision === true, click: () => sendCommand('lookNow') },
-    ] },
-    { label: t.voice, submenu: voiceModeItems },
-    { label: t.character, submenu: characterItems },
-    { label: t.emotionalLog, submenu: emotionalLogItems },
-    { label: t.senses, submenu: senseItems },
-    { label: t.hands, submenu: [
-      { label: t.handsOn, type: 'checkbox', ...checkboxState(process.platform === 'win32', cfg.hands === true), click: (item) => updateConfig({ hands: item.checked }) },
-      { label: t.handsType, type: 'checkbox', ...checkboxState(process.platform === 'win32' && cfg.hands === true, cfg.handsType !== false), click: (item) => updateConfig({ handsType: item.checked }) },
-    ] },
-    { label: t.sound, submenu: [
-      { label: t.mute, type: 'checkbox', checked: cfg.muted === true, click: (item) => updateConfig({ muted: item.checked }) },
-      { type: 'separator' },
-      { label: t.soundsDir, click: () => { fs.mkdirSync(userSoundsDir(), { recursive: true }); shell.openPath(userSoundsDir()); } },
-    ] },
-  ];
+      openJournal: () => actionJournalWindow.show(),
+      clearJournal: () => { actionGuard.clearJournal(); rebuildTray(); },
+      undoable: actionGuard.undoable().length,
+      entries: actionGuard.entries({ limit: 3 }),
+    },
+  });
+
+  // ---- Capri AI: what she thinks with, how she speaks, who she watches -------------------------
   const aiItems = [
     { label: t.hub, click: () => hub?.show() },
     { label: t.prepare, click: () => { prepare?.show({ manual: true }); provision.run(); } },
     { type: 'separator' },
+    { label: t.chatModel, submenu: chatModelItems },
+    { label: t.voice, submenu: voiceModeItems },
     { label: t.voiceEngine, submenu: voiceEngineItems },
-    { label: text3('Vision','Vision','Зрение'), submenu: [
-      { label: text3('Modèle de vision…','Vision model…','Модель зрения…'), click: () => sendCommand('setupVision') },
-      { label: text3('Reconnaissance vocale…','Speech recognition…','Распознавание речи…'), click: () => sendCommand('setupEars') },
-    ] },
-    { label: t.chatModel, submenu: [
-      { label: t.aiSetup, click: () => sendCommand('setupChat') }, { type: 'separator' },
-      ...Object.entries(llm.PROVIDERS).map(([provider, p]) => ({ label: p.label, type: 'radio', checked: cfg.provider === provider, click: () => pickProvider(provider) })),
-      { type: 'separator' },
-      ...(chatModels?.length ? chatModels.map((name) => ({ label: llm.modelLabel(cfg.provider, name), type: 'radio', checked: name === pickModel(cfg), click: () => updateConfig({ chatModel: name }) })) : [{ label: (chatError || t.noOllama).slice(0, 80), enabled: false }]),
-      ...(cfg.provider === 'claude' ? [{ type: 'separator' }, { label: `Claude Code: ${cfg.claudeCwd || app.getPath('home')}`, click: pickClaudeFolder }, { label: 'Claude Code permissions', submenu: llm.CLAUDE_MODES.map((mode) => ({ label: mode, type: 'radio', checked: cfg.claudeMode === mode, click: () => updateConfig({ claudeMode: mode }) })) }] : []),
-      { label: t.forget, click: forgetChats }, { label: t.apiKey, click: () => sendCommand('setupKey') },
-    ] },
+    { label: text3('Vision','Vision','Зрение'), submenu: visionItems },
+    { type: 'separator' },
+    { label: t.watch, submenu: watchItems },
+    ...hooksItems,
+    ...(cfg.claude ? [{ type: 'separator' }, { label: t.report, click: () => sendCommand('report') }] : []),
   ];
-  const settingsItems = [
+
+  // ---- Système: her actions, her data, this machine ------------------------------------------
+  const systemItems = [
+    ...actionItems,
+    { type: 'separator' },
     ...(macPermissionsItem ? [macPermissionsItem] : []),
     { label: text3('Données et confidentialité…','Data and privacy…','Данные и конфиденциальность…'), click: () => dataWindow.show() },
-    { label: text3('Données et coffre Markdown…','Data and Markdown vault…','Данные и Markdown-хранилище…'), click: () => dataWindow.show() },
     { label: t.updates, click: () => versionWindow.show() },
+    { type: 'separator' },
     { label: text3('Curseur virtuel…','Virtual cursor…','Виртуальный курсор…'), click: () => computerControlWindow.show() },
-    { label: t.pcReactTitle || t.pcReact, type: 'checkbox', checked: cfg.pcReact !== false, click: (item) => updateConfig({ pcReact: item.checked }) },
-    { label: t.wander, type: 'checkbox', checked: cfg.wander === true, click: (item) => updateConfig({ wander: item.checked }) },
-    { label: t.possess, type: 'checkbox', checked: cfg.possess === true, click: (item) => updateConfig({ possess: item.checked }) },
-    { label: t.possessMove, type: 'checkbox', ...checkboxState(cfg.possess === true, cfg.possessMove !== false), click: (item) => updateConfig({ possessMove: item.checked }) },
+    { label: text3('Autoriser le contrôle du bureau','Allow desktop control','Разрешить управление рабочим столом'), type: 'checkbox', checked: cfg.computerControl === true, click: (item) => { updateConfig({ computerControl: item.checked }); if (item.checked && config.load().computerControlPreview === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
+    { label: text3('Afficher l’aperçu compact en haut à droite','Show compact top-right preview','Показывать компактный предпросмотр справа вверху'), type: 'checkbox', enabled: cfg.computerControl === true, checked: cfg.computerControlPreview === true, click: (item) => { updateConfig({ computerControlPreview: item.checked }); if (item.checked && config.load().computerControl === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
+    { label: text3('Gaming Mode','Gaming Mode','Игровой режим'), type: 'checkbox', checked: cfg.gamingMode === true, click: (item) => updateConfig({ gamingMode: item.checked }) },
+    { type: 'separator' },
     { label: t.screen?.title || t.screen, enabled: screens.length > 1, submenu: screenItems },
-    { label: t.rest, submenu: [['corner', t.restCorner], ['taskbar', t.restTaskbar]].map(([rest, label]) => ({ label, type: 'radio', checked: cfg.rest === rest, click: () => updateConfig({ rest }) })) },
-    { label: t.motion, submenu: [['auto',t.motionAuto],['full',t.motionFull],['reduced',t.motionReduced]].map(([motion,label]) => ({ label, type: 'radio', checked: cfg.motion === motion, click: () => updateConfig({ motion, motionAsked: true }) })) },
-    { label: t.display, submenu: [['auto',t.displayAuto],['gl',t.displayGl],['software',t.displaySoftware]].map(([render,label]) => ({ label, type: 'radio', checked: cfg.render === render, click: () => { if (cfg.render === render) return; config.save({ render }); config.flush(); app.relaunch(); app.exit(0); } })) },
-    { label: t.lang, submenu: [[t.auto,'auto'],...LANGS.map((language) => [TRAY[language].name,language])].map(([label, language]) => ({ label, type: 'radio', checked: (LANGS.includes(cfg.lang) ? cfg.lang : 'auto') === language, click: () => updateConfig({ lang: language }) })) },
+    { label: t.display, submenu: displayItems },
+    { label: t.lang, submenu: languageItems },
     { label: t.startup, type: 'checkbox', checked: app.getLoginItemSettings(loginItemOptions()).openAtLogin, click: (item) => app.setLoginItemSettings({ ...loginItemOptions(), openAtLogin: item.checked }) },
     { label: text3('Ouvrir automatiquement le mini lecteur de musique', 'Open the music mini-player automatically', 'Автоматически открывать мини-плеер'), type: 'checkbox', checked: cfg.musicPlayerAutoOpen === true, click: (item) => updateConfig({ musicPlayerAutoOpen: item.checked }) },
     { type: 'separator' },
-    ...generalSettingsItems,
+    { label: t.discord, submenu: [{ label: t.discordPresence, type: 'checkbox', checked: cfg.discordPresence !== false, click: (item) => updateConfig({ discordPresence: item.checked }) }] },
   ];
-  const organizedMenu = Menu.buildFromTemplate([
-    { label: `${t.version} · ${packageInfo.version}`, enabled: false },
-    { label: t.online(PORT), enabled: false },
-    ...(moodState && cfg.emotions !== false ? [{ label: t.mood(t.moods[moodState.mood] || moodState.mood), enabled: false }] : []),
-    { type: 'separator' },
-    { label: t.teleport, click: () => sendCommand('teleport') },
-    { label: t.handstand, submenu: handstandItems },
-    { label: t.sitOnWindow, submenu: sitItems },
-    { label: t.satellite, click: () => sendCommand('satellite') },
-    { label: t.demo, click: playDemo },
-    { label: t.translator, click: () => translationWindow.show() },
-    { label: t.musicPlayer, click: () => musicPlayer.show() },
-    { label: t.terminal, click: openTerminal },
-    { label: t.incomingCall, click: () => incomingCall.show() },
+
+  // ---- Interaction: talking to her and doing things together ---------------------------------
+  const interactionItems = [
     { label: t.talk, click: () => sendCommand('chat') },
     { label: t.ring, click: () => sendCommand('ring') },
     { label: t.reminders, submenu: reminderItems },
+    { label: t.incomingCall, click: () => incomingCall.show() },
+    { type: 'separator' },
+    { label: t.senses, submenu: senseItems },
+    { label: t.hands, submenu: handItems },
+    { label: t.possess, type: 'checkbox', checked: cfg.possess === true, click: (item) => updateConfig({ possess: item.checked }) },
+    // Moving a window needs the same adapter as possess itself (windowHands): her ring menu disables
+    // this switch on macOS and Linux, so the tray menu does too, off and disabled.
+    { label: t.possessMove, type: 'checkbox', ...checkboxState(cfg.possess === true && can('windowHands'), cfg.possessMove !== false), click: (item) => updateConfig({ possessMove: item.checked }) },
+    { type: 'separator' },
+    { label: t.translator, click: () => translationWindow.show() },
+    { label: t.musicPlayer, click: () => musicPlayer.show() },
+    { label: t.terminal, click: openTerminal },
     { type: 'separator' },
     { label: text3('Jeux locaux','Local games','Локальные игры'), submenu: localGames },
-    { label: text3('Outils','Tools','Инструменты'), submenu: toolItems },
-    { type: 'separator' },
-    { label: text3('Capricorn','Capricorn','Capricorn'), submenu: capricornItems },
-    { type: 'separator' },
-    { label: text3('Capri AI','Capri AI','Capri AI'), submenu: aiItems },
-    { type: 'separator' },
-    { label: text3('Paramètres','Settings','Настройки'), submenu: settingsItems },
-    { type: 'separator' },
-    { label: t.help, click: () => sendCommand('welcome') },
-    ...(cfg.claude ? [{ label: t.report, click: () => sendCommand('report') }] : []),
+  ];
+
+  // ---- Apparence: how she looks, where she is, what she does with her body --------------------
+  const appearanceItems = [
     { label: cfg.visible ? t.hide : t.show, accelerator: 'Ctrl+Alt+C', click: () => toggleVisible() },
     { label: `${t.hologram} · ${cfg.hologram ? t.hologramOn : t.hologramNormal}`, type: 'checkbox', checked: cfg.hologram === true, click: (item) => setHologram(item.checked) },
-    ...(cfg.claude ? [
-      { type: 'separator' },
-      hookState.installed ? { label: t.hooksOnFor ? t.hooksOnFor(watched.name) : t.hooksOn, enabled: false } : { label: t.hooksOffFor ? t.hooksOffFor(watched.name) : t.hooksOff, click: () => runHooks('install') },
-      ...(hookState.installed ? [{ label: t.hooksRemoveFor ? t.hooksRemoveFor(watched.name) : t.hooksRemove, click: () => runHooks('uninstall') }] : []),
-    ] : []),
+    {
+      label: text3('Cliquer au travers (Ctrl+Alt+T)', 'Click-through (Ctrl+Alt+T)', 'Клики проходят сквозь неё (Ctrl+Alt+T)'),
+      type: 'checkbox',
+      checked: cfg.clickThrough === true,
+      click: (item) => setClickThrough(item.checked),
+    },
     { type: 'separator' },
-    { label: t.farewell, click: () => { if (!config.load().visible) toggleVisible(true); farewell.start(); } },
-    { label: t.quit, click: () => app.quit() },
-  ]);
-  tray.setContextMenu(organizedMenu);
-  trayMenu = organizedMenu;
-  return;
-
-  const menu = Menu.buildFromTemplate([
-    { label: `${t.version} · ${packageInfo.version}`, enabled: false },
-    { label: t.online(PORT), enabled: false },
-    ...(moodState && cfg.emotions !== false ? [{ label: t.mood(t.moods[moodState.mood] || moodState.mood), enabled: false }] : []),
-    { label: t.emotionalLog, submenu: emotionalLogItems },
+    { label: t.size, submenu: sizeItems },
+    { label: t.colors, submenu: colourItems },
+    { label: t.theme, submenu: themeItems },
+    { label: t.mods, submenu: modeMods },
+    { type: 'separator' },
+    { label: t.motion, submenu: motionItems },
+    { label: t.rest, submenu: restItems },
+    { label: t.cursor, type: 'checkbox', checked: cfg.capriCursor === true, click: (item) => updateConfig({ capriCursor: item.checked }) },
     { type: 'separator' },
     { label: t.teleport, click: () => sendCommand('teleport') },
     { label: t.handstand, submenu: handstandItems },
     { label: t.sitOnWindow, submenu: sitItems },
     { label: t.satellite, click: () => sendCommand('satellite') },
     { label: t.demo, click: playDemo },
-    { label: t.musicPlayer, click: () => musicPlayer.show() },
-    { label: text3('Jeux locaux','Local games','Локальные игры'), submenu: [
-      { label: text3('Échecs','Chess','Шахматы'), click: () => chessWindow.show() },
-      { label: text3('Morpion contre Capri','Tic-tac-toe vs Capri','Крестики-нолики с Capri'), click: () => gamesWindow.open('tic-tac-toe') },
-      { label: text3('Puissance 4 contre Capri','Connect Four vs Capri','Четыре в ряд с Capri'), click: () => gamesWindow.open('connect-four') },
-      { label: text3('Pierre-feuille-ciseaux contre Capri','Rock paper scissors vs Capri','Камень-ножницы-бумага с Capri'), click: () => gamesWindow.open('rock-paper-scissors') },
-      { label: '2048', click: () => gamesWindow.open('2048') },
-    ] },
-    { label: text3('Tableau de dessin…','Drawing board…','Рисование…'), click: () => drawWindow.show() },
-    { label: text3('Curseur virtuel…','Virtual cursor…','Виртуальный курсор…'), click: () => computerControlWindow.show() },
-    { label: text3('Données et coffre Markdown…','Data and Markdown vault…','Данные и Markdown-хранилище…'), click: () => dataWindow.show() },
-    { label: t.translator, click: () => translationWindow.show() },
-    { label: t.terminal, click: openTerminal },
-    {
-      label: t.theme,
-      submenu: WINDOW_THEMES.map((theme) => ({
-        label: t[`theme${theme === 'nightcity' ? 'NightCity' : 'Classic'}`],
-        type: 'radio',
-        checked: (cfg.theme || 'classic') === theme,
-        click: () => updateConfig({ theme }),
-      })),
-    },
-    { label: t.help, click: () => sendCommand('welcome') },
-    { label: t.hub, click: () => hub?.show() },
-    ...(macPermissionsItem ? [macPermissionsItem] : []),
-    { label: t.prepare, click: () => { prepare?.show({ manual: true }); provision.run(); } },
-    ...(cfg.claude ? [{ label: t.report, click: () => sendCommand('report') }] : []),
-    { label: t.incomingCall, click: () => incomingCall.show() },
-    { label: t.talk, click: () => sendCommand('chat') },
-    { label: t.ring, click: () => sendCommand('ring') },
+  ];
+
+  // ---- Personnalité: how she feels, learns and reacts -----------------------------------------
+  const personalityItems = [
     { label: t.custom, click: () => sendCommand('customize') },
-    { label: cfg.visible ? t.hide : t.show, accelerator: 'Ctrl+Alt+C', click: () => toggleVisible() },
-    { label: t.generalSettings || text3('Paramètres généraux','General settings','Общие настройки'), submenu: [
-      { label: t.cursor, type: 'checkbox', checked: cfg.capriCursor === true, click: (item) => updateConfig({ capriCursor: item.checked }) },
-      { label: text3('Autoriser le contrôle du bureau','Allow desktop control','Разрешить управление рабочим столом'), type: 'checkbox', checked: cfg.computerControl === true, click: (item) => { updateConfig({ computerControl: item.checked }); if (item.checked && config.load().computerControlPreview === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
-      { label: text3('Afficher l’aperçu compact en haut à droite','Show compact top-right preview','Показывать компактный предпросмотр справа вверху'), type: 'checkbox', enabled: cfg.computerControl === true, checked: cfg.computerControlPreview === true, click: (item) => { updateConfig({ computerControlPreview: item.checked }); if (item.checked && config.load().computerControl === true) computerControlWindow.show(); else computerControlWindow.setCompactVisible(false); } },
-      { label: `${text3('Gaming Mode','Gaming Mode','Игровой режим')}${cfg.gamingMode ? text3(' — activé',' — on',' — включён') : ''}`, type: 'checkbox', checked: cfg.gamingMode === true, click: (item) => updateConfig({ gamingMode: item.checked }) },
-      { type: 'separator' },
-      { label: text3('Données et confidentialité…','Data and privacy…','Данные и конфиденциальность…'), click: () => dataWindow.show() },
-      { label: t.updates, click: () => versionWindow.show() },
-      {
-        label: t.mods,
-        submenu: [
-          { label: text3('Modifier les mods…','Edit modes…','Изменить моды…'), click: () => sendCommand('ring', { tab: 'mods' }) },
-          { label: text3('Ajouter un dossier de musique…','Add a music folder…','Добавить папку с музыкой…'), click: async () => {
-            const { canceled, filePaths } = await dialog.showOpenDialog(overlay || undefined, {
-              title: text3('Ajouter un dossier de musique','Add a music folder','Добавить папку с музыкой'),
-              properties: ['openDirectory'],
-            });
-            if (canceled || !filePaths[0]) return;
-            try {
-              const mod = dataModsNow().importMusicFolder(filePaths[0]);
-              musicPlayer.refreshLibrary();
-              toOverlay('mods:changed', rendererConfig());
-              sendCommand('modsImportDone', { modName: mod.name });
-            } catch (error) {
-              sendCommand('modsImportFailed', { error: error?.message || String(error) });
-            }
-          } },
-          { type: 'separator' },
-          {
-            label: t.importMod,
-            click: () => {
-              dialog.showOpenDialog(overlay || undefined, {
-                title: t.importMod,
-                properties: ['openFile'],
-                filters: [{ name: 'Capri data mod', extensions: ['capri-mod'] }],
-              }).then(({ canceled, filePaths }) => {
-                if (canceled || !filePaths[0]) return;
-                try {
-                  const result = stageDataModImport(filePaths[0]);
-                  if (result.needsConfirmation) sendCommand('modsDuplicatePrompt', result);
-                  else {
-                    rebuildTray();
-                    toOverlay('mods:changed', rendererConfig());
-                    sendCommand('modsImportDone', { modName: result.mod.name });
-                  }
-                } catch (error) {
-                  sendCommand('modsImportFailed', { error: error?.message || String(error) });
-                }
-              }).catch((error) => sendCommand('modsImportFailed', { error: error?.message || String(error) }));
-            },
-          },
-          { type: 'separator' },
-          ...dataModsNow().list().flatMap((mod) => {
-            if (mod.problem) {
-              return [
-                { label: `${mod.name}: ${mod.problem}`, enabled: false },
-                {
-                  label: `${t.removeMod}: ${mod.name}`,
-                  click: () => {
-                    try {
-                      dataModsNow().uninstall(mod.fileName || mod.id);
-                      rebuildTray();
-                      toOverlay('mods:changed', rendererConfig());
-                    } catch (error) {
-                      sendCommand('modsActionFailed', { error: error?.message || String(error) });
-                    }
-                  },
-                },
-              ];
-            }
-            return [{
-              label: mod.name + (mod.version ? ` (${mod.version})` : '') + (mod.sourceMissing ? ` — ${t.modSourceMissing}` : ''),
-              type: 'checkbox',
-              enabled: !mod.sourceMissing,
-              checked: mod.enabled,
-              click: (item) => {
-                try {
-                  dataModsNow().setEnabled(mod.id, item.checked);
-                  if (mod.kind === 'appearance') updateConfig({ activeAppearanceMod: item.checked ? mod.id : '' });
-                  else updateConfig({ activeDataMod: item.checked ? mod.id : '' });
-                  toOverlay('mods:changed', rendererConfig());
-                  rebuildTray();
-                } catch (error) {
-                  sendCommand('modsActionFailed', { error: error?.message || String(error) });
-                }
-              },
-            }, {
-              label: `${t.removeMod}: ${mod.name}`,
-              click: () => {
-                try {
-                  dataModsNow().uninstall(mod.id);
-                  if (config.load().activeAppearanceMod === mod.id) updateConfig({ activeAppearanceMod: '' });
-                  if (config.load().activeDataMod === mod.id) updateConfig({ activeDataMod: '' });
-                  toOverlay('mods:changed', rendererConfig());
-                  rebuildTray();
-                } catch (error) {
-                  sendCommand('modsActionFailed', { error: error?.message || String(error) });
-                }
-              },
-            }];
-          }),
-        ],
-      },
+    { label: t.character, submenu: characterItems },
+    { label: t.emotionalLog, submenu: emotionalLogItems },
+    { label: t.wander, type: 'checkbox', checked: cfg.wander === true, click: (item) => updateConfig({ wander: item.checked }) },
     { type: 'separator' },
-    {
-      label: t.discord,
-      submenu: [
-        { label: t.discordPresence, type: 'checkbox', checked: cfg.discordPresence !== false, click: (item) => updateConfig({ discordPresence: item.checked }) },
-      ],
-    },
-    {
-      label: t.size,
-      submenu: [[t.small, 0.45], [t.medium, 0.6], [t.large, 0.8]].map(([label, scale]) => ({
-        label, type: 'radio', checked: Math.abs(cfg.scale - scale) < 0.01, click: () => updateConfig({ scale }),
-      })),
-    },
-    {
-      label: t.colors,
-      submenu: THEMES.map((theme) => ({
-          label: t.themes[theme], type: 'radio', checked: !cfg.activeDataMod && (cfg.colourTheme || 'classic') === theme,
-          click: () => {
-            if (cfg.activeDataMod) dataModsNow().setEnabled(cfg.activeDataMod, false);
-            updateConfig({ activeDataMod: '', colourTheme: theme });
-          },
-        })),
-    },
-    {
-      label: t.voice,
-      submenu: [
-        ...[['off', t.voiceOff], ['chat', t.voiceChat], ['all', t.voiceAll]].map(([voiceMode, label]) => ({
-          label, type: 'radio', checked: cfg.voiceMode === voiceMode, click: () => updateConfig({ voiceMode }),
-        })),
-        { type: 'separator' },
-        {
-          label: t.voiceEngine,
-          submenu: Object.keys(tts.ENGINES).map((ttsEngine) => ({
-            label: t.engines[ttsEngine], type: 'radio', checked: cfg.ttsEngine === ttsEngine,
-            click: () => {
-              updateConfig({ ttsEngine });
-              const key = TTS_KEYS[ttsEngine];
-              const missing = (key && !config.load().apiKeys?.[key] && !(ttsEngine === 'openai' && process.env.OPENAI_API_KEY))
-                || (ttsEngine === 'custom' && !config.load().ttsUrl);
-              if (missing) sendCommand('setupVoice');
-            },
-          })),
-        },
-        { label: t.voiceFx, type: 'checkbox', checked: cfg.ttsFx !== false, click: (item) => updateConfig({ ttsFx: item.checked }) },
-        { label: text3('Réglages de la voix…','Voice settings…','Настройки голоса…'), click: () => hub?.show('voice') },
-        { label: t.voiceSetup, click: () => sendCommand('setupVoice') },
-        { label: t.voiceTest, click: () => sendCommand('testVoice') },
-      ],
-    },
-    {
-      label: t.character,
-      submenu: [
-        { label: t.emotions, type: 'checkbox', checked: cfg.emotions !== false, click: (item) => updateConfig({ emotions: item.checked }) },
-        { label: t.life, type: 'checkbox', checked: cfg.life !== false, click: (item) => updateConfig({ life: item.checked }) },
-        { label: t.musicAware, type: 'checkbox', ...checkboxState(process.platform === 'win32', cfg.musicAware !== false), click: (item) => updateConfig({ musicAware: item.checked }) },
-        { label: t.dj, type: 'checkbox', ...checkboxState(process.platform === 'win32' && cfg.musicAware !== false, cfg.dj !== false), click: (item) => updateConfig({ dj: item.checked }) },
-        { label: t.pcReact, type: 'checkbox', checked: cfg.pcReact !== false, click: (item) => updateConfig({ pcReact: item.checked }) },
-        { label: t.breaks, type: 'checkbox', checked: cfg.breaks !== false, click: (item) => updateConfig({ breaks: item.checked }) },
-        { type: 'separator' },
-        // she gets to know you and adapts (bond.js); what she learned, and a button to wipe it
-        { label: t.learn, type: 'checkbox', checked: cfg.learn !== false, click: (item) => updateConfig({ learn: item.checked }) },
-        { label: t.bond, click: () => sendCommand('bond') },
-        { type: 'separator' },
-        { label: t.emotionalLog, submenu: emotionalLogItems },
-      ],
-    },
-    { label: t.jealous, type: 'checkbox', checked: cfg.jealous !== false, click: (item) => updateConfig({ jealous: item.checked }) },
-    { label: t.closePages, type: 'checkbox', checked: process.platform === 'win32' && cfg.jealous !== false && cfg.closePages !== false, enabled: cfg.jealous !== false && process.platform === 'win32', click: (item) => updateConfig({ closePages: item.checked }) },
-    // her senses: she can see your screen, move to your music, and listen to your voice. All off
-    // until you turn them on here, and each one is a live use of your screen, sound or microphone.
-    {
-      label: t.senses,
-      submenu: [
-        { label: t.vision, type: 'checkbox', checked: cfg.vision === true, click: (item) => updateConfig({ vision: item.checked }) },
-        { label: t.lookNow, enabled: cfg.vision === true, click: () => sendCommand('lookNow') },
-        { type: 'separator' },
-        { label: t.rhythm, type: 'checkbox', checked: cfg.rhythm === true, click: (item) => updateConfig({ rhythm: item.checked }) },
-        { type: 'separator' },
-        { label: t.ears, type: 'checkbox', checked: cfg.ears === true, click: (item) => updateConfig({ ears: item.checked }) },
-        { label: t.converse, type: 'checkbox', ...checkboxState(cfg.ears === true, cfg.converse === true), click: (item) => updateConfig({ converse: item.checked }) },
-        { label: `${t.pushToTalk}: ${prettyKey(cfg.pushToTalk)}`, enabled: false },
-        { type: 'separator' },
-        { label: t.visionSetup, click: () => sendCommand('setupVision') },
-        { label: t.earsSetup, click: () => sendCommand('setupEars') },
-      ],
-    },
-    // her hands: she can arrange your windows and type messages for you, only when you ask and,
-    // for anything she types, only after you say yes. Windows only.
-    {
-      label: t.hands,
-      submenu: [
-        { label: t.handsOn, type: 'checkbox', ...checkboxState(process.platform === 'win32', cfg.hands === true), click: (item) => updateConfig({ hands: item.checked }) },
-        { label: t.handsType, type: 'checkbox', ...checkboxState(process.platform === 'win32' && cfg.hands === true, cfg.handsType !== false), click: (item) => updateConfig({ handsType: item.checked }) },
-      ],
-    },
-    {
-      label: t.sound,
-      submenu: [
-        { label: t.mute, type: 'checkbox', checked: cfg.muted, click: (item) => updateConfig({ muted: item.checked }) },
-        { type: 'separator' },
-        {
-          label: t.soundsDir,
-          click: () => {
-            fs.mkdirSync(userSoundsDir(), { recursive: true });
-            shell.openPath(userSoundsDir());
-          },
-        },
-      ],
-    },
-    {
-      label: t.reminders,
-      submenu: [
-        ...reminderItems,
-      ],
-    },
-    {
-      label: t.screen?.title || t.screen,
-      enabled: screens.length > 1,
-      submenu: [
-        { label: t.screenDescription, enabled: false },
-        { label: t.follow, type: 'checkbox', checked: cfg.follow !== false, click: (item) => updateConfig({ follow: item.checked }) },
-        { type: 'separator' },
-        ...screens.map((d, i) => ({
-          label: `${i + 1} — ${d.size.width}×${d.size.height}`,
-          type: 'radio',
-          checked: d.id === current,
-          click: () => updateConfig({ displayId: d.id, follow: false }),
-        })),
-      ],
-    },
-    {
-      label: t.pcReactTitle || 'Réagir à mon PC',
-      type: 'checkbox',
-      checked: cfg.pcReact !== false,
-      click: (item) => updateConfig({ pcReact: item.checked }),
-    },
-    {
-      label: t.chatModel,
-      submenu: [
-        { label: t.aiSetup, click: () => sendCommand('setupChat') },
-        { type: 'separator' },
-        ...Object.entries(llm.PROVIDERS).map(([provider, p]) => ({
-          label: p.label, type: 'radio', checked: cfg.provider === provider, click: () => pickProvider(provider),
-        })),
-        { type: 'separator' },
-        ...(chatModels?.length
-          ? chatModels.map((name) => ({
-            label: llm.modelLabel(cfg.provider, name), type: 'radio', checked: name === pickModel(cfg), click: () => updateConfig({ chatModel: name }),
-          }))
-          : [{ label: (chatError || t.noOllama).slice(0, 80), enabled: false }]),
-        { type: 'separator' },
-        ...(cfg.provider === 'claude' ? [
-          { label: `Claude Code: ${cfg.claudeCwd || app.getPath('home')}`, click: pickClaudeFolder },
-          {
-            label: 'Claude Code permissions',
-            submenu: llm.CLAUDE_MODES.map((mode) => ({
-              label: mode, type: 'radio', checked: cfg.claudeMode === mode, click: () => updateConfig({ claudeMode: mode }),
-            })),
-          },
-        ] : []),
-        { label: t.forget, click: forgetChats },
-        // the key (or the address) of the one picked, pasted in her panel
-        { label: t.apiKey, click: () => sendCommand('setupKey') },
-      ],
-    },
-    { label: t.wander, type: 'checkbox', checked: cfg.wander, click: (item) => updateConfig({ wander: item.checked }) },
-    { label: t.possess, type: 'checkbox', checked: cfg.possess, click: (item) => updateConfig({ possess: item.checked }) },
-    { label: t.possessMove, type: 'checkbox', ...checkboxState(cfg.possess, cfg.possessMove !== false), click: (item) => updateConfig({ possessMove: item.checked }) },
-    {
-      label: t.rest,
-      submenu: [['corner', t.restCorner], ['taskbar', t.restTaskbar]].map(([rest, label]) => ({
-        label, type: 'radio', checked: cfg.rest === rest, click: () => updateConfig({ rest }),
-      })),
-    },
-    // the coding assistant she watches (a new one: she says hello and offers to plug herself in), or none
-    {
-      label: t.watch,
-      submenu: [
-        ...Object.entries(ASSISTANTS).map(([id, { name }]) => ({
-          label: name,
-          type: 'radio',
-          checked: cfg.claude && watched.id === id,
-          click: () => {
-            const other = watched.id !== id;
-            updateConfig({ claude: true, assistant: id, ...(other && { linked: false, welcomed: false }) });
-            if (other) sendCommand('assistantChanged');
-          },
-        })),
-        { label: t.watchNone, type: 'radio', checked: !cfg.claude, click: () => updateConfig({ claude: false }) },
-      ],
-    },
-    {
-      label: t.motion,
-      submenu: [['auto', t.motionAuto], ['full', t.motionFull], ['reduced', t.motionReduced]].map(([motion, label]) => ({
-        label, type: 'radio', checked: cfg.motion === motion, click: () => updateConfig({ motion, motionAsked: true }),
-      })),
-    },
-    {
-      label: t.display,
-      // only read when she starts: she restarts in the mode picked
-      submenu: [['auto', t.displayAuto], ['gl', t.displayGl], ['software', t.displaySoftware]].map(([render, label]) => ({
-        label, type: 'radio', checked: cfg.render === render,
-        click: () => {
-          if (cfg.render === render) return;
-          config.save({ render });
-          config.flush(); // (app.exit() doesn't wait for the file)
-          app.relaunch();
-          app.exit(0);
-        },
-      })),
-    },
-    {
-      label: t.lang,
-      submenu: [[t.auto, 'auto'], ...LANGS.map((lang) => [TRAY[lang].name, lang])].map(([label, lang]) => ({
-        label, type: 'radio', checked: (LANGS.includes(cfg.lang) ? cfg.lang : 'auto') === lang, click: () => updateConfig({ lang }),
-      })),
-    },
-    {
-      label: t.startup,
-      type: 'checkbox',
-      checked: app.getLoginItemSettings(loginItemOptions()).openAtLogin,
-      click: (item) => app.setLoginItemSettings({ ...loginItemOptions(), openAtLogin: item.checked }),
-    },
-    ] },
-    // her hooks, while she watches Claude Code
-    ...(cfg.claude ? [
-      { type: 'separator' },
-      hookState.installed
-        ? { label: t.hooksOnFor ? t.hooksOnFor(watched.name) : t.hooksOn, enabled: false }
-        : { label: t.hooksOffFor ? t.hooksOffFor(watched.name) : t.hooksOff, click: () => runHooks('install') },
-      ...(hookState.installed ? [{ label: t.hooksRemoveFor ? t.hooksRemoveFor(watched.name) : t.hooksRemove, click: () => runHooks('uninstall') }] : []),
-    ] : []),
+    { label: t.sound, submenu: soundItems },
+  ];
+
+  // ---- Outils: the windows she opens for you -------------------------------------------------
+  const toolsItems = [
+    ...toolItems,
+    { label: text3('Données et coffre Markdown…','Data and Markdown vault…','Данные и Markdown-хранилище…'), click: () => dataWindow.show() },
     { type: 'separator' },
+    { label: text3('Journal des actions…','Action journal…','Журнал действий…'), click: () => actionJournalWindow.show() },
+  ];
+
+  const headerItems = [
+    { label: `${t.version} · ${packageInfo.version}`, enabled: false },
+    { label: t.online(PORT), enabled: false },
+    ...(moodState && cfg.emotions !== false ? [{ label: t.mood(t.moods[moodState.mood] || moodState.mood), enabled: false }] : []),
+  ];
+  const footerItems = [
+    { label: t.help, click: () => sendCommand('welcome') },
     { label: t.farewell, click: () => { if (!config.load().visible) toggleVisible(true); farewell.start(); } },
     { label: t.quit, click: () => app.quit() },
-  ]);
-  tray.setContextMenu(menu);
-  trayMenu = menu;
+  ];
+  const organizedMenu = Menu.buildFromTemplate(trayTemplate({
+    t,
+    header: headerItems,
+    sections: {
+      ai: aiItems,
+      system: systemItems,
+      interaction: interactionItems,
+      appearance: appearanceItems,
+      personality: personalityItems,
+      tools: toolsItems,
+    },
+    footer: footerItems,
+  }));
+  tray.setContextMenu(organizedMenu);
+  trayMenu = organizedMenu;
 }
 
 // Run from a clone (`npm start`), electron.exe alone would open the default Electron app at login:
@@ -2600,6 +2374,20 @@ function registerIpc() {
   ipcMain.handle('tools:game-open', (event, id) => trustedOverlay(event) ? gamesWindow.open(String(id || '')) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('games:connect4-open', (event) => trustedOverlay(event) ? gamesWindow.isOpen('connect-four') : false);
   ipcMain.handle('games:move-connect4', (event, column) => trustedOverlay(event) ? gamesWindow.moveConnect4(column) : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('games:move-tictactoe', (event, cell) => trustedOverlay(event) ? gamesWindow.moveTicTacToe(cell) : { ok: false, error: 'Accès refusé.' });
+  // A reset or a stop asked in her chat: chess resigns or starts over, the other games tell their
+  // own window (which stays the owner of its board).
+  ipcMain.handle('games:local-command', (event, request = {}) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Accès refusé.' };
+    const game = String(request?.game || '');
+    const action = String(request?.action || '');
+    if (game === 'chess') {
+      // resigning a board that is not open is not a game Capri stopped
+      if (action === 'stop' && !chessWindow.isOpen()) return { ok: false, error: 'not-open' };
+      return chessWindow.command({ action: action === 'reset' ? 'new' : 'resign' });
+    }
+    return gamesWindow.commandGame(game, action);
+  });
   ipcMain.on('farewell:done', (event) => {
     if (event.sender === overlay?.webContents) farewell.finish();
   });
@@ -2609,6 +2397,11 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.on('overlay:interactive', (_e, on) => {
+    // Her own hover cannot bring the clicks back while the user asked for click-through.
+    if (config.load().clickThrough === true) {
+      overlay?.setIgnoreMouseEvents(true, { forward: true });
+      return;
+    }
     overlay?.setIgnoreMouseEvents(!on, { forward: true });
   });
   ipcMain.on('overlay:rearm', () => rearmOverlay()); // the pointer moved over her and she never heard of it
@@ -2642,19 +2435,28 @@ function registerIpc() {
       display: targetDisplay(),
       progress: (p) => overlay?.webContents.send('pc:progress', p), // what takes a while: in her ticker
       lang: resolveLang(config.load().lang),
+      // the global stop refuses a change and interrupts a long job (Ctrl+Alt+X)
+      stopped: actionGuard.stopped(),
+      // one line per PC-care action in the action journal, as for clicks and typing
+      journal: (entry) => actionGuard.record(entry),
     })).catch(() => null);
-    if (settingLevel && Number.isFinite(before?.level) && result) {
+    // (a refused volume change has nothing to put back)
+    if (settingLevel && Number.isFinite(before?.level) && result && result.ok !== false) {
       actionGuard.rememberUndo({
         label: `volume ${before.level} %`,
         undo: () => system.act({ action: 'volume', level: before.level }).catch(() => false),
       });
       rebuildTray();
     }
-    // Placing a window leaves it where it is; the system layer hands back an
-    // inverse that stays in the guard, never in the IPC reply.
+    // The actions that can be put back (a window's place, the brightness, the microphone, the
+    // sound's output, game mode, the theme, a startup app, a saved setup…) hand back an inverse:
+    // it stays in the guard, never in the IPC reply, and each one names what it put back.
     if (typeof result?.undo === 'function') {
-      const { undo, ...reply } = result;
-      actionGuard.rememberUndo({ label: `fenêtre ${reply.name || request.name || ''}`.trim(), undo });
+      const { undo, undoLabel, ...reply } = result;
+      actionGuard.rememberUndo({
+        label: (undoLabel || `fenêtre ${reply.name || request.name || ''}`).trim(),
+        undo,
+      });
       rebuildTray();
       return reply;
     }
@@ -2940,6 +2742,53 @@ function registerIpc() {
     } catch (err) {
       return { ok: false, error: err.message };
     }
+  });
+  // Her appearance skins (.capri-skin): data-only PNG layers over the mascot, never code.
+  ipcMain.handle('skins:list', () => ({ ok: true, skins: skinsNow().list() }));
+  ipcMain.handle('skins:import', async (event) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Access denied.' };
+    const { canceled, filePaths } = await dialog.showOpenDialog(overlay || undefined, {
+      title: text3('Importer une apparence .capri-skin', 'Import a .capri-skin appearance', 'Импорт оформления .capri-skin'),
+      properties: ['openFile'],
+      filters: [{ name: 'Capri skin', extensions: ['capri-skin'] }],
+    });
+    if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+    try {
+      const skin = skinsNow().install(filePaths[0]);
+      skinsChanged();
+      return { ok: true, skin };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('skins:setEnabled', (event, id, enabled) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Access denied.' };
+    try {
+      const skin = skinsNow().setEnabled(String(id || ''), enabled === true);
+      skinsChanged();
+      return { ok: true, skin };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('skins:uninstall', (event, id) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Access denied.' };
+    try {
+      const result = skinsNow().uninstall(String(id || ''));
+      skinsChanged();
+      return { ok: true, ...result };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('skins:active', () => {
+    try { return { ok: true, skin: skinsNow().active() }; }
+    catch (err) { return { ok: false, error: err?.message || String(err) }; }
+  });
+  ipcMain.handle('skins:layers', (event, id) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Access denied.' };
+    try { return { ok: true, ...skinsNow().layers(String(id || '')) }; }
+    catch (err) { return { ok: false, error: err?.message || String(err) }; }
   });
   ipcMain.handle('config:set', (_e, patch) => {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return rendererConfig();
@@ -3272,10 +3121,17 @@ function registerIpc() {
     try {
       const base = cfg.ttsEngine === 'chatterbox' ? await chatterbox.ready(cfg) : '';
       const sample = voiceSample.current();
-      const audio = await tts.speak(cfg, setup.openKeys(cfg.apiKeys), { text, mood, lang, base, piper, sample, sampleLang: sample ? voiceSample.lang() : '' });
+      const audio = await tts.speak(cfg, setup.openKeys(cfg.apiKeys), {
+        text, mood, lang, base, piper, sample, sampleLang: sample ? voiceSample.lang() : '', diagnostics: voiceDiagnostics,
+      });
       return { ok: true, audio };
     } catch (err) {
-      return { ok: false, error: err.message, code: err.code || null };
+      // the code says what failed, and `fallback` says which voice would speak instead: the overlay
+      // says so out loud and her voice panel offers the switch
+      const report = voiceDiagnostics.report({
+        cfg, keys: cfg.apiKeys || {}, piper: piper.status(), chatterbox: chatterbox.status(), measureCache: false,
+      });
+      return { ok: false, error: err.message, code: err.code || null, fallback: report.fallback };
     }
   });
   // her voice's key, address or voice, pasted in her panel (the key kept encrypted like her chat's)
@@ -3614,6 +3470,11 @@ function main() {
       onDebug: DEV ? debugHandler : null,
     });
     globalShortcut.register('Control+Alt+C', () => toggleVisible());
+    // Click-through can always be turned off from the keyboard: while it is on, her window
+    // receives no click of its own, so the tray and this key are the way back.
+    globalShortcut.register('Control+Alt+T', () => {
+      setClickThrough(config.load().clickThrough !== true);
+    });
     // One key stops every desktop action, wherever the user is; the tray offers
     // the same stop and the way back.
     globalShortcut.register('Control+Alt+X', () => {
@@ -3630,6 +3491,8 @@ function main() {
     prepare = createPrepare({
       BrowserWindow, ipcMain, dialog, shell, clipboard, provision, config, updateConfig, ollamaHost, chatterbox, piper,
       openAiTab: () => sendCommand('ring', { tab: 'ai' }),
+      openVoiceTab: () => hub?.show('voice'),
+      voiceReport,
       isHubOpen: () => Boolean(hub?.isOpen()),
       lang: () => resolveLang(config.load().lang),
       protocolUrl: 'capri://app/src/renderer/prepare.html',
@@ -3647,7 +3510,11 @@ function main() {
       voiceKeyPages: tts.KEY_PAGES,
       cleanup: theCleanup(),
       uninstall: uninstallCapri,
+      beginJob: system.beginJob,
+      endJob: system.endJob,
       mind: { status: tuneStatus, measure: () => tuneMind({ force: true }) },
+      voiceStatus: voiceReport,
+      applyVoiceFallback,
       protocolUrl: 'capri://app/src/renderer/hub.html',
       onClosed: () => rebuildTray(),
     });
@@ -3695,6 +3562,11 @@ function main() {
 
   app.on('before-quit', () => {
     stopDiscordPresence();
+    // Leaving the setting as it is, the window is handed back in its ordinary state rather than
+    // disappearing while it ignores the pointer.
+    if (config.load().clickThrough === true) {
+      try { overlay?.setIgnoreMouseEvents(false); } catch { /* already gone */ }
+    }
   });
 
   app.on('will-quit', () => {

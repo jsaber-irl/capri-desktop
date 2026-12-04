@@ -16,8 +16,19 @@ const path = require('node:path');
 const os = require('node:os');
 const cp = require('node:child_process');
 
+const { refusedResult } = require('./refusals');
+
 const OLLAMA_ID = 'Ollama.Ollama';
 const PYTHON_ID = 'Python.Python.3.11';
+
+// Why something was not taken off, in the shared refusal vocabulary (refusals.js): the guard and
+// the PC-care paths already answer with these codes, and the window says the same sentence.
+const REFUSAL_CODES = Object.freeze({
+  busy: 'busy',
+  preparing: 'busy',
+  missing: 'not-found',
+  'not hers': 'not-ours',
+});
 
 // is `child` somewhere under `parent`? (never `parent` itself)
 function inside(parent, child) {
@@ -73,7 +84,7 @@ class Cleanup {
   //       provision (to see whether something is being fetched), onModelsChanged(), run(cmd, args) -> { ok, code },
   //       platform, env, fsx, settle (ms to let a stopped program let go of its files)
   constructor(deps) {
-    this.d = { platform: process.platform, env: process.env, fsx: fs, fsp: fs.promises, home: os.homedir(), settle: 700, run: runProgram, onModelsChanged: async () => {}, ...deps };
+    this.d = { platform: process.platform, env: process.env, fsx: fs, fsp: fs.promises, home: os.homedir(), settle: 700, run: runProgram, onModelsChanged: async () => {}, lang: () => 'fr', ...deps };
     this.busy = false;
     this.seen = null; // the last list and when it was made: counting a Python environment takes a moment
   }
@@ -332,16 +343,24 @@ class Cleanup {
     else if (item.kind === 'ollama') await this.removeOllama();
   }
 
-  // One thing off. Resolves { ok, id, freed, error? }
+  // The refusal for a stable code, in the user's language, keeping the old wording as `error` so
+  // the window that already shows it does not have to change.
+  refusal(code, extra = {}) {
+    const reason = REFUSAL_CODES[code] || String(code);
+    const lang = typeof this.d.lang === 'function' ? this.d.lang() : 'fr';
+    return { ...refusedResult(reason, lang, extra), error: code };
+  }
+
+  // One thing off. Resolves { ok, id, freed, error?, code?, message? }
   async remove(id) {
-    if (this.busy) return { ok: false, id, error: 'busy' };
-    if (this.d.provision?.running) return { ok: false, id, error: 'preparing' };
+    if (this.busy) return { ...this.refusal('busy'), id };
+    if (this.d.provision?.running) return { ...this.refusal('preparing'), id };
     this.busy = true;
     try {
       const list = await this.inventory();
       const item = list.items.find((i) => i.id === id);
-      if (!item) return { ok: false, id, error: 'missing' };
-      if (!item.removable || (!item.ours && item.kind !== 'model')) return { ok: false, id, error: 'not hers' };
+      if (!item) return { ...this.refusal('missing'), id };
+      if (!item.removable || (!item.ours && item.kind !== 'model')) return { ...this.refusal('not hers'), id };
       await this.removeItem(item);
       return { ok: true, id, freed: item.bytes };
     } catch (err) {
@@ -353,10 +372,12 @@ class Cleanup {
   }
 
   // Everything that is hers, in an order that works (what needs Python or Ollama before them). Models she did not
-  // pull and folders you put next to her stay. Resolves { ok, freed, removed: [id], failed: [{ id, error }], left }
-  async removeAll() {
-    if (this.busy) return { ok: false, freed: 0, removed: [], failed: [], error: 'busy' };
-    if (this.d.provision?.running) return { ok: false, freed: 0, removed: [], failed: [], error: 'preparing' };
+  // pull and folders you put next to her stay. Resolves { ok, freed, removed: [id], failed: [{ id, error }], left }.
+  // `token` (a PC-care job): the global stop ends the list between two items, never in the middle of one, and says
+  // which of them were already gone.
+  async removeAll({ token = null } = {}) {
+    if (this.busy) return { ok: false, freed: 0, removed: [], failed: [], ...this.refusal('busy') };
+    if (this.d.provision?.running) return { ok: false, freed: 0, removed: [], failed: [], ...this.refusal('preparing') };
     this.busy = true;
     const removed = [];
     const failed = [];
@@ -368,6 +389,16 @@ class Cleanup {
       const order = ['chatterbox', 'piper', 'model', 'ollama', 'node', 'python'];
       const hers = items.filter((i) => i.ours && i.removable).sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
       for (const item of hers) {
+        if (token && !token.shouldContinue()) {
+          return {
+            ...this.refusal('stopped'),
+            cancelled: true,
+            freed,
+            removed,
+            failed,
+            left: items.filter((i) => !i.ours || !removed.includes(i.id)).map((i) => i.id),
+          };
+        }
         try {
           await this.removeItem(item);
           removed.push(item.id);

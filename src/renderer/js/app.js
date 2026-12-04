@@ -34,6 +34,8 @@ import { lifeLines } from './lines-life.js';
 import { pick, fmt, reducedMotion } from './util.js';
 
 const host = window.host;
+// Her game reaction switch, as of the last configuration she applied (applied by Main as well).
+let gameReactions = true;
 
 function loadImage(src) {
   return new Promise((resolve, reject) => {
@@ -115,7 +117,32 @@ async function boot() {
     onAnimation: (name) => host.animationLog(name),
   });
   const capriRoot = document.getElementById('capri');
-  applyDataModAppearance(config.appearanceMods?.length ? config.appearanceMods : config.appearanceMod, { capriRoot });
+  // Her skin: data-only PNG layers over the mascot (Main validates them, skins.js). They ride the
+  // same accessory layer the appearance mods use, so they follow her move, turn and scale exactly;
+  // a skin that fails to load leaves her as she is, never an empty pet.
+  let skinLayers = []; // [{ id, appearance }] of the active skin
+  let skinShown = ''; // which skin those layers belong to
+  const appearanceEntries = (cfg) => {
+    const base = cfg.appearanceMods?.length
+      ? cfg.appearanceMods
+      : (cfg.appearanceMod?.appearance ? [{ id: cfg.appearanceMod.id || 'legacy', appearance: cfg.appearanceMod.appearance }] : []);
+    return [...(Array.isArray(base) ? base : []), ...skinLayers];
+  };
+  const paintAppearance = (cfg) => applyDataModAppearance(appearanceEntries(cfg), { capriRoot });
+  const syncSkinLayers = async (cfg) => {
+    const id = cfg.activeSkin?.id || '';
+    if (id === skinShown) return;
+    skinShown = id;
+    let layers = [];
+    if (id && host.skinsActive) {
+      const result = await host.skinsActive().catch(() => null);
+      if (result?.ok && result.skin?.id === id && Array.isArray(result.skin.layers)) layers = result.skin.layers;
+    }
+    skinLayers = layers;
+    paintAppearance(cfg);
+  };
+  paintAppearance(config);
+  syncSkinLayers(config).catch(() => {});
   capri.onHandstandState = (active) => host.handstandState(active);
   capri.wander = config.wander;
   capri.possessWindows = config.possess;
@@ -257,7 +284,10 @@ async function boot() {
     if (speech.wants('line') && msg.kind !== 'chat') speech.say(msg.line, { mood: heart.state.mood, kind: 'line' });
   };
   let lastGameRemarkAt = 0;
+  // The switch lives in her settings (config gameReactions) and is enforced in Main too: with it
+  // off nothing reaches her here, so nothing is shown and nothing is spoken.
   host.onGameReaction?.(({ game, reaction } = {}) => {
+    if (gameReactions === false) return;
     const key = `${game}:${reaction}`;
     const lines = {
       'tic-tac-toe:blocked': { face: 'curious', fr: 'Oh, bien joué, tu as bloqué mon alignement !', en: 'Nice move, you blocked my line!', ru: 'Хорошо! Ты заблокировал мою линию!' },
@@ -554,6 +584,8 @@ async function boot() {
     },
   });
   const chat = new Chat({ capri, panel, voice, host, brain, reminders, satelliteWait });
+  chat.gameCommands = config.gameCommands || {}; // her game command profiles, before the first onConfig
+  gameReactions = config.gameReactions !== false;
   const pc = new Pc({ capri, panel, brain, host, voice, chat, guide, enabled: config.pcReact !== false && config.gamingMode !== true });
   let wantsOut = config.visible !== false; // not put away in your settings (Ctrl+Alt+C, her menu)
   pc.wantsOut = () => wantsOut;
@@ -870,6 +902,8 @@ async function boot() {
     applyCapriCursor(cfg.capriCursor);
     askAiSoon(2500); // (a new AI is connected, or taken away; many changes at once ask once)
     voice.configure(cfg);
+    gameReactions = cfg.gameReactions !== false;
+    chat.gameCommands = cfg.gameCommands || {};
     heart.configure(cfg);
     jealousy.configure(cfg);
     bond.configure(cfg);
@@ -897,7 +931,8 @@ async function boot() {
     } else if (cfg.dataMod?.palette && activeDataMod) {
       applyDataModPalette(cfg.dataMod.palette, { capri });
     }
-    applyDataModAppearance(cfg.appearanceMods?.length ? cfg.appearanceMods : cfg.appearanceMod, { capriRoot });
+    paintAppearance(cfg);
+    syncSkinLayers(cfg).catch(() => {});
     if (!cfg.dataMod?.id && (cfg.colourTheme || 'classic') !== themeSetting) {
       // new colours: a twirl to show them off (and a word, unless her chat already said one)
       themeSetting = cfg.colourTheme || 'classic';

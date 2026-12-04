@@ -41,6 +41,29 @@
   stroke: none;
 }
 
+/* the sector the keyboard moved to: the hover outline, in her amber, on the lit one too */
+.ring__sector.is-kbd .ring__shape {
+  fill: var(--ink-2);
+  stroke: var(--amber);
+  stroke-width: 3;
+}
+
+.ring__sector.is-kbd:not(.is-on) .ring__label {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* every control in a card says where the keyboard is */
+.ring__card button:focus-visible,
+.ring__card input:focus-visible,
+.ring__card select:focus-visible,
+.ring__card textarea:focus-visible,
+.ring__card summary:focus-visible,
+.ring__card a:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+
 .ring__ico {
   fill: none;
   stroke: var(--paper);
@@ -309,6 +332,58 @@
 }
 .ring__mode-dialog-error { color: var(--red); font-weight: 700; }
 .ring__mod-source-missing { color: var(--red) !important; opacity: 1; font-weight: 800; }
+
+/* ---------- Mods: what a mode looks like ---------- */
+
+/* One installed mode: her cut-out with the mode applied, then its controls. */
+.ring__mod-card {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 8px 0 10px;
+  padding: 8px;
+  border: 1px solid var(--ring-line);
+  background: var(--ink-2);
+}
+
+.ring__mod-card-body { flex: 1 1 auto; min-width: 0; }
+.ring__mod-card-body .ring__row { padding-top: 0; border-top: 0; }
+
+.ring__mod-preview {
+  position: relative;
+  flex: none;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--ring-line);
+  background: color-mix(in oklch, var(--ink) 78%, var(--violet));
+}
+
+.ring__mod-preview-base,
+.ring__mod-preview-item,
+.ring__mod-preview-layer {
+  position: absolute;
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* a palette is shown on her: the two effect colours, held to her silhouette */
+.ring__mod-preview-tint {
+  position: absolute;
+  z-index: 1;
+  opacity: 0.62;
+  mix-blend-mode: color;
+  pointer-events: none;
+  -webkit-mask-image: url(../../assets/capri/capri-full.png);
+  -webkit-mask-size: 100% 100%;
+  mask-image: url(../../assets/capri/capri-full.png);
+  mask-size: 100% 100%;
+}
+
+.ring__mod-preview-layer { z-index: 2; }
+.ring__mod-preview-item { z-index: 3; }
 .ring__mod-editor .ring__h:first-child { margin-top: 2px; }
 .ring__mod-colors { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 6px 0 10px; }
 .ring__mod-color { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; color: var(--paper-2); font-family: var(--font-mono); font-size: var(--text-data); }
