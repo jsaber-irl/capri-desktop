@@ -300,6 +300,29 @@ seconds while playing and once when playback pauses, never on every `timeupdate`
 nothing, opens no window, and holds no title, address or path, so the offered resume is a
 convenience over a validated local record rather than an instruction from the page.
 
+**Spotify Web API account.** The optional Spotify reader was reviewed at source level. It uses the
+Authorization Code flow with PKCE (`spotify-api.js`): a random verifier and challenge, a state value
+checked on the loopback callback, no Client Secret, and the fixed `127.0.0.1` redirect. The access
+and refresh tokens are sealed by Main with `safeStorage` and never cross to the renderer; the
+renderer receives connection status, the account name and bounded track metadata. The previous
+persistence bug was that `openKey` was not exported from `setup.js`, so a stored token could not be
+unsealed after a restart; the export is now present and covered by `tests/spotify.test.js`. Player
+reads normalise `progress_ms` and `duration_ms` to finite, non-negative values bounded to 24 hours,
+keep a `positionAt` timestamp for display interpolation, and accept a seek only as a bounded
+position. Rotating or revoking the refresh token is reported as a disconnected account, not retried
+with another credential. Residual risk: a compromised local account can read the encrypted token if
+it can also use the operating system's key store, and the Web API remains a remote service that sees
+the account's playback metadata. The OAuth exchange and refresh path were tested with local fakes and
+a loopback callback; no live Spotify account was connected in this pass.
+
+**Restart action.** `app:restart` is a no-argument Main handler exposed through the shared preload,
+which every Capri window loads from a local application document. It reads no sender data, writes
+pending configuration with `config.flush()`, calls `app.relaunch()` and quits; it accepts no path,
+command or environment value, adds no permission, and sends nothing off the computer. Residual risk:
+any local Capri renderer can request a restart, which is an availability action rather than a data
+boundary. The action was reviewed in source and exercised through the lifecycle helper; the packaged
+installer was not relaunched by hand.
+
 **Rock paper scissors.** The new game is local like the others:
 `renderer/games/rock-paper-scissors.js` keeps the score and series inside its own renderer with an
 injectable random source, `game.js` only renders it and narrates rounds, and `games-window.js`
@@ -512,7 +535,7 @@ and a missing adapter shows a disabled line that says why instead of a checkbox 
 in the window, a visible focus ring and a single tab stop for the ring. Escape follows a fixed
 order — cancel an armed two-press delete, close an open panel, then close the window — which is a
 safety choice, not a data boundary: keyboard use exposes nothing new. `scripts/lang-audit.js` is
-read-only: it counts 2159 localised strings across the tables and call sites, reports per-language
+read-only: it counts 2161 localised strings across the tables and call sites, reports per-language
 gaps, writes no file and exits 0; no interface language was added in this release.
 
 **Verification status.** New automated tests pin these behaviours: `tests/voice-diagnostics.test.js`,

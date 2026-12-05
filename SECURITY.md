@@ -129,6 +129,16 @@ seconds while playing; a malformed, foreign or stale record is ignored rather th
 autoplays nothing, never opens the window, and falls back to the local catalog only. Clearing
 Capri's site data or its user-data folder removes it.
 
+A Spotify Premium account is an optional Web API reader. Authorization uses the Authorization Code
+flow with PKCE and a loopback redirect; there is no Client Secret because the desktop application is
+a public client. The access and refresh tokens are sealed with Electron `safeStorage` before they are
+written to configuration, and only Main unseals them for a request. The Client ID is public
+configuration; the display name of the connected account is stored as plain text. The renderer
+receives connection status, the account name and normalised track metadata, never a token. Seek uses
+the same bounded position command as the other readers, and `Disconnect` clears the sealed tokens and
+the account name locally. A failed or expired authorization is reported instead of retried with a
+stored secret.
+
 Web players are read from the user's own browser, not through a Capri-hosted page. On macOS,
 `browser-media.js` asks Safari, Chrome, Edge, Brave and Vivaldi (AppleScript, macOS Automation
 permission) for their tab titles and addresses, keeps only allowlisted music hosts (YouTube Music
@@ -221,6 +231,8 @@ upgrade does not silently change an existing user's choice.
 
 - Locking, sleeping, shutting down, and restarting require a confirmation action in chat. Delayed
   shutdown or restart can be cancelled through Capri's controlled operation.
+- **Restart Capri** writes pending configuration and relaunches the same installation. Its IPC
+  channel takes no argument, reads no sender data, requires no permission and sends nothing.
 - PC-care operations preview or describe the proposed change and use chat buttons for changes such
   as closing apps, deleting selected files, changing startup state, applying updates, ejecting a
   device, or restoring a saved setup. File cleanup sends selected user files to the Recycle Bin;
@@ -306,7 +318,9 @@ and the window mover (`src/main/refusals.js`).
 
 ## Credentials and local data
 
-New provider keys are encrypted with Electron `safeStorage`. If encryption is unavailable, Capri
+New provider keys are encrypted with Electron `safeStorage`. Spotify's access and refresh tokens use
+the same boundary (`spotifyTokens`); the public Client ID and the account display name are not
+secrets. If encryption is unavailable, Capri
 refuses to save a new key. Renderer configuration omits API key values. Older unencrypted key
 entries remain readable for compatibility; remove and re-enter those keys after encrypted storage
 is available.

@@ -23,8 +23,11 @@ const notice = el('notice');
 const audio = el('library-audio');
 const sourcesPanel = el('sources');
 const capriSources = el('sources-capri');
+const accountsSources = el('sources-accounts');
 const externalSources = el('sources-external');
 const toggleButton = el('toggle');
+const rewindButton = el('rewind');
+const forwardButton = el('forward');
 const heartButton = el('heart');
 const loopButton = el('loop');
 const libraryButton = el('library');
@@ -47,6 +50,13 @@ let liked = new Set();
 let dragging = false;
 let sourcesOpen = false;
 let noticeTimer = 0;
+let lastSessions = [];
+let spotifyStatus = { connected: false, accountName: '', error: '', loading: true };
+let spotifyStatusReady = null;
+// The card advances a reported position itself between two reads, so a track opened mid-song shows
+// the right second immediately instead of waiting for the next poll.
+let positionAnchor = { key: '', seconds: 0, at: 0, playing: false };
+let progressTicker = 0;
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -60,8 +70,42 @@ function notify(message, ms = 3400) {
 
 function time(seconds) {
   if (seconds == null || !Number.isFinite(Number(seconds))) return '--:--';
-  const total = Math.max(0, Math.round(Number(seconds)));
+  const total = Math.max(0, Math.floor(Number(seconds)));
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function sessionIdentity(session) {
+  if (!session) return '';
+  return [session.adapter, session.id, session.title, session.album, session.durationMs ?? session.duration]
+    .filter((value) => value != null && value !== '')
+    .join(':');
+}
+
+function reportedPosition(session) {
+  if (!session) return null;
+  if (session.positionMs != null && Number.isFinite(Number(session.positionMs)) && Number(session.positionMs) >= 0) {
+    return Number(session.positionMs) / 1000;
+  }
+  if (session.position != null && Number.isFinite(Number(session.position)) && Number(session.position) >= 0) {
+    return Number(session.position);
+  }
+  return null;
+}
+
+// The position read by the adapter belongs to the instant it was read, not to the instant the card
+// happened to receive it. Keeping that instant lets the clock include the delay of a cached read.
+function anchorPosition(session, seconds, sampledAt = 0) {
+  const now = Date.now();
+  const sampled = Number(sampledAt);
+  const at = Number.isFinite(sampled) && sampled > 0 && sampled <= now + 1000 && now - sampled < 30000
+    ? sampled
+    : now;
+  positionAnchor = {
+    key: sessionIdentity(session),
+    seconds: Math.max(0, Number(seconds) || 0),
+    at,
+    playing: Boolean(session && (session.status === 'playing' || session.playing === true)),
+  };
 }
 
 function setArt(source) {
@@ -88,14 +132,25 @@ function isLocalPlayback() {
 
 function durationSeconds() {
   if (currentLocal && isLocalPlayback() && Number.isFinite(audio.duration) && audio.duration > 0) return audio.duration;
+  if (activeSession && activeSession.durationMs != null && Number.isFinite(Number(activeSession.durationMs)) && Number(activeSession.durationMs) > 0) {
+    return Number(activeSession.durationMs) / 1000;
+  }
   if (activeSession && Number.isFinite(Number(activeSession.duration)) && Number(activeSession.duration) > 0) return Number(activeSession.duration);
   return null;
 }
 
 function positionSeconds() {
   if (currentLocal && isLocalPlayback() && Number.isFinite(audio.currentTime)) return audio.currentTime;
-  if (activeSession && Number.isFinite(Number(activeSession.position))) return Number(activeSession.position);
-  return null;
+  if (!activeSession) return null;
+  const reported = reportedPosition(activeSession);
+  if (reported == null) return null;
+  let position = reported;
+  if (positionAnchor.key === sessionIdentity(activeSession) && positionAnchor.playing) {
+    position = positionAnchor.seconds + Math.max(0, (Date.now() - positionAnchor.at) / 1000);
+  }
+  const total = durationSeconds();
+  if (Number.isFinite(total) && total > 0) position = Math.min(position, total);
+  return Math.max(0, position);
 }
 
 function canSeek() {
@@ -266,7 +321,7 @@ function setProgress(position, total) {
   const ratio = hasTotal && Number.isFinite(position) ? Math.min(1, Math.max(0, position / total)) : 0;
   document.documentElement.style.setProperty('--progress', `${(ratio * 100).toFixed(2)}%`);
   rail.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
-  rail.setAttribute('aria-valuemax', hasTotal ? String(Math.round(total)) : '100');
+  rail.setAttribute('aria-valuemax', hasTotal ? String(Math.max(1, Math.floor(total))) : '100');
   currentLabel.textContent = hasTotal ? time(position) : '--:--';
   durationLabel.textContent = hasTotal ? time(total) : '--:--';
 }
@@ -276,9 +331,14 @@ function renderProgress() {
   const total = durationSeconds();
   const position = positionSeconds();
   setProgress(position, total);
-  rail.classList.toggle('is-readonly', !canSeek());
-  rail.setAttribute('tabindex', canSeek() ? '0' : '-1');
-  rail.setAttribute('aria-disabled', String(!canSeek()));
+  const seekable = canSeek();
+  rail.classList.toggle('is-readonly', !seekable);
+  rail.setAttribute('tabindex', seekable ? '0' : '-1');
+  rail.setAttribute('aria-disabled', String(!seekable));
+  // The local audio reports its duration only after its metadata arrives: the side buttons follow
+  // that moment instead of staying disabled from the first render.
+  if (rewindButton) rewindButton.disabled = !seekable;
+  if (forwardButton) forwardButton.disabled = !seekable;
 }
 
 function ratioFromEvent(event) {
@@ -314,13 +374,17 @@ async function commitSeek(ratio) {
     return;
   }
   setProgress(target, total);
-  const result = await host?.musicPlayerSeek?.({ position: target, service: activeSession.service });
+  const result = await host?.musicPlayerSeek?.({ position: target, service: activeSession.service, adapter: activeSession.adapter });
   if (!result?.ok) {
     notify(result?.error || 'Le déplacement a été refusé par le lecteur.');
     renderProgress();
     return;
   }
   activeSession.position = target;
+  activeSession.positionMs = Math.round(target * 1000);
+  activeSession.positionAt = Date.now();
+  anchorPosition(activeSession, target);
+  renderProgress();
   notify(`Position envoyée à ${activeSession.app || activeSession.service}.`, 1800);
 }
 
@@ -343,6 +407,27 @@ const endDrag = async (event) => {
 };
 rail.addEventListener('pointerup', endDrag);
 rail.addEventListener('pointercancel', () => { dragging = false; rail.classList.remove('is-dragging'); renderProgress(); });
+
+// The two side buttons move the same playhead as the bar, ten seconds at a time, for a reader that
+// is easier to aim at than a thin rail.
+async function seekRelative(delta) {
+  const total = durationSeconds();
+  const position = positionSeconds();
+  if (!Number.isFinite(total) || total <= 0) {
+    notify('La durée de ce son n’est pas encore connue.');
+    return;
+  }
+  if (position == null) {
+    notify('La position de lecture n’est pas encore connue.');
+    return;
+  }
+  const target = Math.min(total, Math.max(0, position + delta));
+  if (Math.abs(target - position) < 0.2) return;
+  await commitSeek(target / total);
+}
+
+rewindButton?.addEventListener('click', () => { void seekRelative(-10); });
+forwardButton?.addEventListener('click', () => { void seekRelative(10); });
 rail.addEventListener('keydown', async (event) => {
   if (!canSeek()) return;
   const total = durationSeconds();
@@ -408,6 +493,7 @@ function renderSession(session) {
   if (!session) {
     playing = false;
     if (!isLocalPlayback()) { currentLocal = null; localTrackActive = false; }
+    positionAnchor = { key: '', seconds: 0, at: 0, playing: false };
     const last = library.find((song) => rememberedPosition(song) > 0);
     title.textContent = 'Aucune session média active';
     // The remembered sound is only offered: playing it stays the listener's decision.
@@ -425,7 +511,13 @@ function renderSession(session) {
   if (session.artwork) setArt(session.artwork);
   else setArt(DEFAULT_ART);
   playing = session.status === 'playing' || session.playing === true;
-  setProgress(session.position, session.duration);
+  if (session.repeat && !isLocalPlayback()) loop = session.repeat !== 'off';
+  const sessionDuration = session.durationMs != null && Number.isFinite(Number(session.durationMs)) && Number(session.durationMs) > 0
+    ? Number(session.durationMs) / 1000
+    : session.duration;
+  const sessionPosition = reportedPosition(session);
+  anchorPosition(session, sessionPosition == null ? 0 : sessionPosition, session.positionAt);
+  setProgress(positionSeconds(), sessionDuration);
   render();
 }
 
@@ -485,6 +577,7 @@ async function playLocalTrack(local) {
   if (!local) return false;
   const request = ++playbackRequest;
   const pauseExternal = !isLocalPlayback() && activeSession?.playing && typeof host.musicPlayerMedia === 'function';
+  const externalContext = activeSession ? { adapter: activeSession.adapter, service: activeSession.service } : {};
   localPlayback = true;
   localTrackActive = true;
   currentLocal = local;
@@ -506,7 +599,7 @@ async function playLocalTrack(local) {
     // arrives through an Electron userGesture dispatch, which is lost by awaiting
     // an unrelated IPC before calling HTMLMediaElement.play().
     const playback = audio.play();
-    if (pauseExternal) await host.musicPlayerMedia('pause').catch(() => {});
+    if (pauseExternal) await host.musicPlayerMedia('pause', externalContext).catch(() => {});
     await playback;
     if (request !== playbackRequest) return false;
     devLog('[music-player] lecture locale démarrée', { title: local.title, currentSrc: audio.currentSrc });
@@ -539,6 +632,7 @@ function stopLocal() {
 
 async function detectSessions() {
   if (!host?.musicPlayerSessions) return;
+  if (!spotifyStatusReady) await loadSpotifyStatus().catch(() => {});
   const result = await host.musicPlayerSessions();
   if (!result?.ok) {
     if (!isLocalPlayback()) renderSession(null);
@@ -570,6 +664,17 @@ function startProgressPolling() {
     if (playing) saveMemory();
     detectSessions().catch(() => {});
   }, 2000);
+}
+
+// Between two reads the clock still moves: the bar and the time are redrawn four times a second
+// from the last reported position, never from a second-by-second guess.
+function startPositionTicker() {
+  clearInterval(progressTicker);
+  progressTicker = setInterval(() => {
+    if (document.hidden || dragging) return;
+    if (!activeSession && !(currentLocal && isLocalPlayback())) return;
+    renderProgress();
+  }, 250);
 }
 
 /* --------------------------------------------------------- sounds panel */
@@ -620,8 +725,110 @@ async function closeMediaTab(session) {
   return true;
 }
 
+// The browser path: the account is connected on the service's own page, never with a password or
+// a token given to Capri. The Spotify API path below is separate: it reads the account's active
+// player through the Web API, with tokens kept encrypted by the main process.
+async function openAccount(service) {
+  const result = await host?.musicPlayerAccount?.(service.id);
+  if (!result?.ok) {
+    notify(result?.error || `La page de connexion ${service.label} n’a pas pu être ouverte.`);
+    return;
+  }
+  notify(`Connecte-toi à ${service.label} dans l’onglet qui vient de s’ouvrir. Capri le détectera dès qu’une piste est lue.`, 7000);
+}
+
+async function refreshSpotifyStatus() {
+  const result = await host?.musicPlayerSpotifyStatus?.();
+  spotifyStatus = result?.ok
+    ? {
+      connected: result.connected === true,
+      accountName: result.accountName || '',
+      error: result.error || '',
+      loading: false,
+    }
+    : {
+      connected: false,
+      accountName: '',
+      error: result?.error || '',
+      loading: false,
+    };
+}
+
+function loadSpotifyStatus() {
+  if (!spotifyStatusReady) {
+    spotifyStatusReady = refreshSpotifyStatus().catch(() => {
+      spotifyStatus = { connected: false, accountName: '', error: '', loading: false };
+    });
+  }
+  return spotifyStatusReady;
+}
+
+async function connectSpotifyApi() {
+  notify('Connexion à Spotify… valide l’autorisation dans ton navigateur.', 10000);
+  const result = await host?.musicPlayerSpotifyConnect?.();
+  if (!result?.ok) {
+    notify(result?.error || 'La connexion Spotify a échoué.');
+    await refreshSpotifyStatus().catch(() => {});
+    renderAccounts(lastSessions);
+    return;
+  }
+  spotifyStatus = { connected: true, accountName: result.accountName || '', error: '', loading: false };
+  notify(`Spotify connecté${result.accountName ? ` : ${result.accountName}` : ''}.`, 5000);
+  await detectSessions().catch(() => {});
+}
+
+async function disconnectSpotifyApi() {
+  const result = await host?.musicPlayerSpotifyDisconnect?.();
+  if (!result?.ok) {
+    notify(result?.error || 'La déconnexion Spotify a échoué.');
+    return;
+  }
+  spotifyStatus = { connected: false, accountName: '', error: '', loading: false };
+  notify('Spotify déconnecté de Capri.', 4000);
+  await detectSessions().catch(() => {});
+}
+
+function renderAccounts(sessions = []) {
+  if (!accountsSources) return;
+  accountsSources.replaceChildren();
+  const list = Array.isArray(sessions) ? sessions : [];
+  const spotifyDetected = list.some((session) => cleanServiceName(session.service) === 'spotify');
+  if (spotifyStatus.loading) {
+    accountsSources.append(sourceRow({
+      label: 'Spotify',
+      sublabel: 'Vérification de la connexion…',
+      action: { label: 'Vérification…', disabled: true, run: () => {} },
+    }));
+  } else if (spotifyStatus.connected) {
+    const base = `API connectée${spotifyStatus.accountName ? ` · ${spotifyStatus.accountName}` : ''}${spotifyDetected ? ' · lecteur actif' : ''}`;
+    accountsSources.append(sourceRow({
+      label: 'Spotify',
+      sublabel: spotifyStatus.error ? `${base} · ${spotifyStatus.error}` : base,
+      action: { label: 'Déconnecter', danger: true, run: () => { void disconnectSpotifyApi(); } },
+    }));
+  } else {
+    accountsSources.append(sourceRow({
+      label: 'Spotify',
+      sublabel: spotifyStatus.error || (spotifyDetected ? 'Compte connecté : lecteur détecté par Capri' : 'Se connecter avec l’API Spotify'),
+      action: { label: 'Connecter', run: () => { void connectSpotifyApi(); } },
+      actions: [{ label: 'Ouvrir', quiet: true, run: () => { void openAccount({ id: 'spotify', label: 'Spotify' }); } }],
+    }));
+  }
+  const deezerDetected = list.some((session) => cleanServiceName(session.service) === 'deezer');
+  accountsSources.append(sourceRow({
+    label: 'Deezer',
+    sublabel: deezerDetected ? 'Compte connecté : lecteur détecté par Capri' : 'Se connecter dans le navigateur',
+    action: {
+      label: deezerDetected ? 'Ouvrir' : 'Se connecter',
+      run: () => { void openAccount({ id: 'deezer', label: 'Deezer' }); },
+    },
+  }));
+}
+
 function renderSources(sessions = null, error = '') {
   if (!sourcesPanel || !capriSources || !externalSources) return;
+  lastSessions = Array.isArray(sessions) ? sessions : [];
+  renderAccounts(lastSessions);
   capriSources.replaceChildren();
   for (const song of library) {
     const active = currentLocal?.id === song.id && isLocalPlayback();
@@ -729,8 +936,28 @@ async function togglePlayback() {
     return;
   }
   if (!activeSession) return;
-  const result = await host?.musicPlayerMedia?.(playing ? 'pause' : 'play');
-  if (!result?.ok) notify(result?.error || 'Aucun lecteur actif ne peut exécuter cette commande.');
+  const action = playing ? 'pause' : 'play';
+  const mediaContext = { adapter: activeSession.adapter, service: activeSession.service };
+  const result = await host?.musicPlayerMedia?.(action, mediaContext);
+  if (!result?.ok) {
+    notify(result?.error || 'Aucun lecteur actif ne peut exécuter cette commande.');
+    return;
+  }
+  // A successful command flips the button at once; the next session poll confirms it.
+  const next = result.status === 'playing' ? true
+    : result.status === 'paused' ? false
+      : action === 'play';
+  const position = positionSeconds();
+  playing = next;
+  activeSession.playing = next;
+  activeSession.status = next ? 'playing' : 'paused';
+  if (position != null) {
+    activeSession.position = position;
+    activeSession.positionMs = Math.round(position * 1000);
+    activeSession.positionAt = Date.now();
+    anchorPosition(activeSession, position);
+  }
+  render();
   setTimeout(() => detectSessions().catch(() => {}), 350);
 }
 
@@ -752,7 +979,7 @@ el('previous').addEventListener('click', async () => {
     await stepLocal(-1);
     return;
   }
-  const result = await host.musicPlayerMedia('previous');
+  const result = await host.musicPlayerMedia('previous', activeSession ? { adapter: activeSession.adapter, service: activeSession.service } : {});
   if (!result?.ok) notify(result?.error || 'Aucun lecteur actif ne peut passer au titre précédent.');
   setTimeout(() => detectSessions().catch(() => {}), 350);
 });
@@ -762,7 +989,7 @@ el('next').addEventListener('click', async () => {
     await stepLocal(1);
     return;
   }
-  const result = await host.musicPlayerMedia('next');
+  const result = await host.musicPlayerMedia('next', activeSession ? { adapter: activeSession.adapter, service: activeSession.service } : {});
   if (!result?.ok) notify(result?.error || 'Aucun lecteur actif ne peut passer au titre suivant.');
   setTimeout(() => detectSessions().catch(() => {}), 350);
 });
@@ -774,7 +1001,7 @@ loopButton.addEventListener('click', async () => {
       notify(`${activeSession.app || 'Ce lecteur'} ne permet pas de régler la lecture en boucle depuis Capri.`);
       return;
     }
-    const result = await host?.musicPlayerRepeat?.(next);
+    const result = await host?.musicPlayerRepeat?.(next, { adapter: activeSession.adapter, service: activeSession.service });
     if (!result?.ok) {
       notify(result?.error || 'La lecture en boucle a été refusée par le lecteur.');
       return;
@@ -954,6 +1181,7 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pagehide', () => {
   saveMemory({ force: true });
   clearInterval(progressTimer);
+  clearInterval(progressTicker);
 });
 
 /* ------------------------------------------------------------------ startup */
@@ -975,6 +1203,8 @@ initializeLibrary().catch((error) => {
   devLog('[music-player] initialisation de la bibliothèque échouée', error);
   host?.musicPlayerReady?.({ ok: false, error: 'La bibliothèque des morceaux intégrés n’a pas pu être chargée.' });
 });
+loadSpotifyStatus().then(() => renderAccounts(lastSessions)).catch(() => {});
 detectSessions().catch((error) => console.error('Unable to detect music sessions:', error));
 startProgressPolling();
+startPositionTicker();
 })();

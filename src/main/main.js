@@ -92,6 +92,7 @@ const vision = require('./screen');
 const control = require('./control');
 const { startMediaWatch } = require('./media');
 const { createMusicController, createPlatformAdapters } = require('./music-control');
+const { createSpotifyApi } = require('./spotify-api');
 const { createBrowserMedia } = require('./browser-media');
 const { createBrowserTabCloser } = require('./browser-tabs');
 const { createTerminal, safeOpenFile, safeOpenPath } = require('./terminal');
@@ -475,12 +476,22 @@ function rememberMacAutomation(targetId, granted) {
 // The music already playing in the user's own browsers is read (and controlled) from a tab of
 // Safari, Chrome, Edge, Brave or Vivaldi, so no extra Capri window is needed.
 const browserMedia = createBrowserMedia({ platform: process.platform });
-const musicControl = createMusicController({ adapters: [...createPlatformAdapters(process.platform), browserMedia] });
+// The account the listener connects in the music card, through the Spotify Web API. It is an
+// adapter like the others: its session appears in the same list, with seek/repeat/volume.
+const spotifyApi = createSpotifyApi({
+  config,
+  updateConfig,
+  flush: () => config.flush(),
+  shell,
+  seal: setup.sealKey,
+  open: setup.openKey,
+});
+const musicControl = createMusicController({ adapters: [spotifyApi, ...createPlatformAdapters(process.platform), browserMedia] });
 const runMusicCommand = musicControl.command.bind(musicControl);
 musicControl.command = async (request) => {
   const result = await runMusicCommand(request);
   const session = result?.session;
-  if (session?.mode === 'native' && ['spotify', 'deezer'].includes(session.service)) {
+  if (session?.mode === 'native' && session.adapter !== 'spotify-web' && ['spotify', 'deezer'].includes(session.service)) {
     if (result.status === 'permission_required') rememberMacAutomation(session.service, false);
     else if (result.ok) rememberMacAutomation(session.service, true);
   }
@@ -620,6 +631,21 @@ const musicPlayer = createMusicPlayer({
   tabAction: mediaTabAction,
   // The card asks for one close: the verified media-tab adapter answers, and never another tab.
   closeMediaTab: (request) => browserTabCloser.closeMedia(request),
+  spotify: spotifyApi,
+  // The browser path: the account is connected on the service's own page, and Capri only controls
+  // the player that page exposes. The Spotify API path above keeps its tokens encrypted, never a
+  // password or a Client Secret.
+  openAccount: async (service) => {
+    const urls = { spotify: 'https://open.spotify.com/', deezer: 'https://www.deezer.com/login' };
+    const url = urls[service];
+    if (!url) return { ok: false, error: 'Service inconnu.' };
+    try {
+      await shell.openExternal(url);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'Le navigateur n’a pas pu être ouvert.' };
+    }
+  },
   getPreferences: () => {
     const cfg = config.load();
     return {
@@ -1882,6 +1908,7 @@ function buildTray() {
   const footerItems = [
     { label: t.help, click: () => sendCommand('welcome') },
     { label: t.farewell, click: () => { if (!config.load().visible) toggleVisible(true); farewell.start(); } },
+    { label: t.restart, click: restartCapri },
     { label: t.quit, click: () => app.quit() },
   ];
   const organizedMenu = Menu.buildFromTemplate(trayTemplate({
@@ -2432,6 +2459,12 @@ function registerIpc() {
   ipcMain.handle('farewell:start', () => ({ ok: farewell.start() }));
   ipcMain.handle('app:quit', () => {
     app.quit();
+    return { ok: true };
+  });
+  // Relaunch from the same project folder, after writing what is still pending: the fresh
+  // process loads the files on disk instead of the code this process started with.
+  ipcMain.handle('app:restart', () => {
+    setTimeout(restartCapri, 80);
     return { ok: true };
   });
   ipcMain.on('overlay:interactive', (_e, on) => {
@@ -3315,6 +3348,18 @@ function registerIpc() {
 // Only in --dev: lets scripts drive the overlay and grab frames of it (no desktop content, just our window).
 const testWins = new Map(); // name -> test window
 
+// Freebuff's hook runs out of process, so one small file tells both sides of the story: the hook
+// wrote its event, the app received it, and whether it reached the overlay. Names and delivery
+// status only, never a prompt, a path or tool output. Bounded, and safe to delete.
+const FREEBUFF_LOG = path.join(os.tmpdir(), 'capri-freebuff-hook.log');
+const FREEBUFF_LOG_MAX = 256 * 1024;
+function logFreebuff(stage, data = {}) {
+  try {
+    if (fs.existsSync(FREEBUFF_LOG) && fs.statSync(FREEBUFF_LOG).size > FREEBUFF_LOG_MAX) fs.writeFileSync(FREEBUFF_LOG, '');
+    fs.appendFileSync(FREEBUFF_LOG, `${new Date().toISOString()} app ${stage} ${JSON.stringify(data)}\n`, { mode: 0o600 });
+  } catch { /* diagnostics never break the app */ }
+}
+
 async function debugHandler(route, body) {
   if (!DEV) throw new Error('debug routes need --dev');
   if (route === 'command') {
@@ -3403,6 +3448,14 @@ function applyRender() {
   }
   // --dev: what Chromium ended up drawing with
   if (DEV) app.whenReady().then(() => setTimeout(() => devLog('[capri] display:', render, JSON.stringify(app.getGPUFeatureStatus())), 4000));
+}
+
+// Quit and come back with the files as they are on disk now. The configuration is written first,
+// and the normal quit path stops what she started before the next process takes over.
+function restartCapri() {
+  try { config.flush(); } catch { /* the file keeps the pending write and retries it */ }
+  app.relaunch();
+  app.quit();
 }
 
 // Her own removal: all of what she put on this PC comes off, then (if she came from the installer) the installer's
@@ -3503,8 +3556,27 @@ function main() {
     });
     createBridge({
       port: PORT,
-      // her own Claude Code chat's hooks would cover its answer with theirs
-      onEvent: (evt) => !llm.isChatSession(evt.session_id) && overlay?.webContents.send('claude:event', evt),
+      onEvent: (evt) => {
+        const freebuff = String(evt.session_id || '').startsWith('freebuff:');
+        if (freebuff) {
+          devLog('[freebuff:bridge] received', { name: evt.hook_event_name, tool: evt.tool_name || null, session: evt.session_id });
+          logFreebuff('bridge', { name: evt.hook_event_name, tool: evt.tool_name || null, session: evt.session_id });
+        }
+        // her own Claude Code chat's hooks would cover its answer with theirs
+        if (llm.isChatSession(evt.session_id)) {
+          if (freebuff) logFreebuff('dropped', { reason: 'capri chat session', session: evt.session_id });
+          return;
+        }
+        if (!overlay || overlay.isDestroyed()) {
+          if (freebuff) {
+            console.error('[freebuff:bridge] overlay unavailable; event not delivered');
+            logFreebuff('overlay-unavailable', { session: evt.session_id });
+          }
+          return;
+        }
+        overlay.webContents.send('claude:event', evt);
+        if (freebuff) logFreebuff('forwarded', { session: evt.session_id });
+      },
       onDebug: DEV ? debugHandler : null,
     });
     globalShortcut.register('Control+Alt+C', () => toggleVisible());

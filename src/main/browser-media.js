@@ -32,19 +32,70 @@ const MUSIC_TARGETS = Object.freeze([
 ]);
 
 // Runs in the page's own world, as one line with no double quotes so it can travel inside an
-// AppleScript string unchanged. Only the page's own Media Session metadata and the playing
-// element's clock are read: the whole artwork list is returned so the largest one can be chosen
-// here, and no page content is ever scraped.
-const PROBE_SCRIPT = `(() => { try { const m = navigator.mediaSession ? navigator.mediaSession.metadata : null; const els = Array.from(document.querySelectorAll('audio,video')); const el = els.find((n) => !n.paused) || els[0] || null; const d = el && isFinite(el.duration) && el.duration > 0 ? el.duration : 0; const art = m && m.artwork ? Array.from(m.artwork).map((a) => ({ src: a && a.src ? String(a.src) : '', sizes: a && a.sizes ? String(a.sizes) : '' })) : []; return JSON.stringify({ version: 2, title: m && m.title ? String(m.title) : '', artist: m && m.artist ? String(m.artist) : '', album: m && m.album ? String(m.album) : '', artwork: art, playing: el ? !el.paused && !el.ended : false, playbackState: navigator.mediaSession && navigator.mediaSession.playbackState ? String(navigator.mediaSession.playbackState) : '', position: el && isFinite(el.currentTime) ? el.currentTime : 0, duration: d, element: el ? String(el.tagName || '').toLowerCase() : '' }); } catch (error) { return ''; } })()`;
+// AppleScript string unchanged. Only the page's own Media Session metadata, its playing element
+// and — on Spotify — the fixed now-playing controls are read: the whole artwork list is returned
+// so the largest one can be chosen here, and no other page content is ever scraped. Spotify's web
+// player is a React app whose playback is often reachable only through its own DOM, so that
+// fallback is part of the same constant probe rather than a second, broader injection.
+function probeScript(service = '') {
+  const spotify = service === 'spotify';
+  return [
+    `(() => { try {`,
+    `const isSpotify = ${spotify};`,
+    `const norm = (value) => String(value || '').replace(/\\s+/g, ' ').trim();`,
+    `const text = (selectors) => { for (const selector of selectors) { const node = document.querySelector(selector); const value = norm(node ? node.textContent : ''); if (value) return value; } return ''; };`,
+    `const image = (selectors) => { for (const selector of selectors) { const node = document.querySelector(selector); if (!node) continue; let src = node.tagName === 'IMG' ? String(node.currentSrc || node.src || '') : ''; if (!src) { try { const view = node.ownerDocument && node.ownerDocument.defaultView; const style = view ? view.getComputedStyle(node) : null; const match = style ? /url\\(([^)]+)\\)/.exec(style.backgroundImage || '') : null; if (match) src = match[1].replace(/^['\\x22]|['\\x22]$/g, ''); } catch (error) {} } if (src) return src; } return ''; };`,
+    `const clock = (value) => { const match = /^(?:(\\d+):)?(\\d{1,2}):(\\d{2})$/.exec(String(value || '').trim()); if (!match) return null; const total = Number(match[1] || 0) * 3600 + Number(match[2]) * 60 + Number(match[3]); return Number.isFinite(total) ? total : null; };`,
+    `const docs = [document];`,
+    `for (let i = 0; i < docs.length && i < 8; i++) { for (const frame of Array.from(docs[i].querySelectorAll('iframe'))) { try { const inner = frame.contentDocument; if (inner && docs.indexOf(inner) === -1) docs.push(inner); } catch (error) {} } }`,
+    `const session = navigator.mediaSession || null;`,
+    `const meta = session ? session.metadata : null;`,
+    `const els = docs.flatMap((doc) => Array.from(doc.querySelectorAll('audio,video')));`,
+    `const reading = els.find((node) => !node.paused && !node.ended);`,
+    `const el = reading || els.find((node) => !node.paused) || els.find((node) => node.currentTime > 0 && isFinite(node.duration) && node.duration > 0) || els[0] || null;`,
+    `const artwork = meta && meta.artwork ? Array.from(meta.artwork).map((item) => ({ src: item && item.src ? String(item.src) : '', sizes: item && item.sizes ? String(item.sizes) : '' })) : [];`,
+    `if (isSpotify && !artwork.some((item) => item.src)) { const cover = image(['[data-testid=cover-art-image]', '.now-playing img[data-testid=cover-art-image]', '.now-playing-bar img[data-testid=cover-art-image]']); if (cover) artwork.push({ src: cover, sizes: '' }); }`,
+    `const button = isSpotify ? document.querySelector('[data-testid=control-button-playpause],[data-testid=play-button]') : null;`,
+    `const label = button ? String(button.getAttribute('aria-label') || '') : '';`,
+    `const declared = session ? String(session.playbackState || '').toLowerCase() : '';`,
+    `const title = meta && meta.title ? String(meta.title) : (isSpotify ? text(['[data-testid=context-item-info-title]', '[data-testid=nowplaying-track-link]', '[data-testid=context-item-link]', '.now-playing .track-info__name a', '.now-playing-bar .track-info__name a']) : '');`,
+    `const artist = meta && meta.artist ? String(meta.artist) : (isSpotify ? text(['[data-testid=context-item-info-subtitles]', '.now-playing .track-info__artists a', '.now-playing-bar .track-info__artists a']) : '');`,
+    `const domPosition = isSpotify ? clock(text(['[data-testid=playback-position]', '.playback-bar__progress-time-elapsed'])) : null;`,
+    `const domDuration = isSpotify ? clock(text(['[data-testid=playback-duration]', '.playback-bar__progress-time:last-of-type'])) : null;`,
+    `return JSON.stringify({ version: 3, title, artist, album: meta && meta.album ? String(meta.album) : '', artwork, playing: Boolean(reading) || declared === 'playing' || (isSpotify && /pause|pausa|pausar|pausieren|pauze|anhalten|暂停|一時停止|일시정지/i.test(label)), playbackState: declared, position: el && isFinite(el.currentTime) ? el.currentTime : (domPosition == null ? 0 : domPosition), duration: el && isFinite(el.duration) && el.duration > 0 ? el.duration : (domDuration || 0), element: el ? String(el.tagName || '').toLowerCase() : '' });`,
+    `} catch (error) { return ''; } })()`,
+  ].join(' ');
+}
+
+const PROBE_SCRIPT = probeScript('spotify');
 
 // A track can last a day (a long mix); anything past that is a page reporting nonsense.
 const MAX_MEDIA_SECONDS = 24 * 60 * 60;
 const MAX_ARTWORK_PIXELS = 1024;
 const ARTWORK_SCHEME = /^(https?:\/\/|data:image\/)/i;
 
-function controlScript(action, value) {
+// The control payload is fixed per action and service. Spotify's own transport buttons are used
+// when the page exposes no media element (or exposes a paused ad element next to the real one):
+// the state is read first so a toggle is never clicked in the wrong direction, and next/previous
+// drive the same buttons the listener would use.
+function controlScript(action, value, service = '') {
   const seconds = Math.max(0, Number(value) || 0);
-  return `(() => { try { const els = Array.from(document.querySelectorAll('audio,video')); const el = els.find((n) => !n.paused) || els[0] || null; if (!el) return 'missing'; if ('${action}' === 'play') { const p = el.play(); if (p && p.catch) p.catch(() => {}); return 'element'; } if ('${action}' === 'pause') { el.pause(); return 'element'; } if ('${action}' === 'seek') { el.currentTime = ${seconds}; return 'element'; } return 'unsupported'; } catch (error) { return 'error'; } })()`;
+  const spotify = service === 'spotify';
+  return [
+    `(() => { try {`,
+    `const docs = [document];`,
+    `for (let i = 0; i < docs.length && i < 8; i++) { for (const frame of Array.from(docs[i].querySelectorAll('iframe'))) { try { const inner = frame.contentDocument; if (inner && docs.indexOf(inner) === -1) docs.push(inner); } catch (error) {} } }`,
+    `const els = docs.flatMap((doc) => Array.from(doc.querySelectorAll('audio,video')));`,
+    `const el = els.find((node) => !node.paused && !node.ended) || els.find((node) => !node.paused) || els.find((node) => node.currentTime > 0 && isFinite(node.duration) && node.duration > 0) || els[0] || null;`,
+    `const isSpotify = ${spotify};`,
+    `const click = (selectors) => { for (const selector of selectors) { const node = document.querySelector(selector); if (node && !node.disabled && node.getAttribute('aria-disabled') !== 'true') { node.click(); return true; } } return false; };`,
+    `const spotifyState = () => { const session = navigator.mediaSession || null; const declared = session ? String(session.playbackState || '').toLowerCase() : ''; if (declared === 'playing') return true; if (declared === 'paused') return false; for (const node of Array.from(document.querySelectorAll('[data-testid=control-button-playpause],[data-testid=play-button]'))) { const label = String(node.getAttribute('aria-label') || ''); if (/pause|pausa|pausar|pausieren|pauze|anhalten|暂停|一時停止|일시정지/i.test(label)) return true; if (/play|lecture|reproduire|reproducir|wiedergabe|afspelen|再生|播放/i.test(label)) return false; } return null; };`,
+    `if ('${action}' === 'play' || '${action}' === 'pause') { const wantPlay = '${action}' === 'play'; if (isSpotify) { const state = spotifyState(); if (state === wantPlay) return 'already'; if (click(['[data-testid=control-button-playpause]', '[data-testid=play-button]'])) return 'button'; } if (el) { if (wantPlay) { if (!el.paused) return 'already'; const started = el.play(); if (started && started.catch) started.catch(() => {}); return 'element'; } if (el.paused) return 'already'; el.pause(); return 'element'; } return isSpotify ? 'unsupported' : 'missing'; }`,
+    `if ('${action}' === 'seek') { if (!el) return 'unsupported'; el.currentTime = ${seconds}; return 'element'; }`,
+    `if ('${action}' === 'next' || '${action}' === 'previous') { if (isSpotify) { const selectors = '${action}' === 'next' ? ['[data-testid=control-button-skip-forward]'] : ['[data-testid=control-button-skip-back]']; if (click(selectors)) return 'button'; } return 'unsupported'; }`,
+    `return 'unsupported';`,
+    `} catch (error) { return 'error'; } })()`,
+  ].join(' ');
 }
 
 const execFileAsync = (execFile, file, args, options = {}) => new Promise((resolve, reject) => {
@@ -87,6 +138,11 @@ function musicTarget(url) {
 function cleanTabTitle(value) {
   return String(value || '')
     .replace(/\s+[-–—]\s+(YouTube Music|YouTube|Spotify|Deezer|SoundCloud|Apple Music|TIDAL)\s*$/i, '')
+    // Spotify titles a playing tab "Track - song and lyrics by Artist | Spotify" or
+    // "Track - Artist | Spotify"; both reduce to the track name without the service suffix.
+    .replace(/\s*[|•]\s*Spotify\s*$/i, '')
+    .replace(/\s+[-–—]\s+song(?: and lyrics)? by\s+.+$/i, '')
+    .replace(/^Spotify\s*[–—]\s*Web Player$/i, 'Spotify')
     .trim()
     .slice(0, 200);
 }
@@ -187,6 +243,7 @@ function parseProbe(raw, { service = '', app = '', tabTitle = '', url = '' } = {
 function createBrowserMedia({ platform = process.platform, execFile = cp.execFile, browsers = MAC_BROWSERS } = {}) {
   let cached = null;
   let cachedAt = 0;
+  let inflight = null;
 
   const isRunning = async (app) => {
     try { await execFileAsync(execFile, 'pgrep', ['-x', app]); return true; }
@@ -228,16 +285,18 @@ function createBrowserMedia({ platform = process.platform, execFile = cp.execFil
           : `${browser.app} : ${error?.message || 'onglets illisibles'}`);
         continue;
       }
-      for (const tab of tabs.slice(0, MAX_TABS_PER_BROWSER)) {
+      // Probes run side by side: a browser with several music tabs answers in about the time of
+      // its slowest tab instead of adding one round trip per tab to every poll.
+      const probed = await Promise.all(tabs.slice(0, MAX_TABS_PER_BROWSER).map(async (tab) => {
         let raw = null;
         let info = null;
         try {
-          raw = await runInTab(browser, tab.windowIndex, tab.tabIndex, PROBE_SCRIPT);
+          raw = await runInTab(browser, tab.windowIndex, tab.tabIndex, probeScript(tab.service));
           info = readProbe(raw) ? parseProbe(raw, { service: tab.service, app: browser.app, tabTitle: tab.title, url: tab.url }) : null;
         } catch (error) {
           if (!isJavaScriptRefused(error)) errors.push(`${browser.app} : ${error?.message || 'lecture impossible'}`);
         }
-        rows.push({
+        return {
           // A tab that cannot be read is still shown, so the user knows why it is not controlled.
           id: `${browser.id}:${tab.windowIndex}:${tab.tabIndex}`,
           service: tab.service,
@@ -255,15 +314,24 @@ function createBrowserMedia({ platform = process.platform, execFile = cp.execFil
           url: tab.url,
           position: info && Number.isFinite(Number(info.position)) ? Number(info.position) : null,
           duration: info && Number.isFinite(Number(info.duration)) && Number(info.duration) > 0 ? Number(info.duration) : null,
-          canSeek: Boolean(info) && Number.isFinite(Number(info.duration)) && Number(info.duration) > 0,
+          // The page reports fractional seconds; the card keeps the milliseconds and when they
+          // were read, so its clock stays exact between two reads.
+          positionMs: info && Number.isFinite(Number(info.position)) ? Math.round(Number(info.position) * 1000) : null,
+          durationMs: info && Number.isFinite(Number(info.duration)) && Number(info.duration) > 0 ? Math.round(Number(info.duration) * 1000) : null,
+          positionAt: info ? Date.now() : null,
+          // Seeking needs the page's own media element. A Spotify tab read through its transport
+          // buttons still shows its clock, but its progress bar stays read-only instead of
+          // pretending a seek it cannot perform.
+          canSeek: Boolean(info && info.element && Number(info.duration) > 0),
           canRepeat: false,
           canVolume: false,
           canControl: Boolean(info),
           note: info
             ? null
-            : `${browser.app} doit autoriser JavaScript depuis les événements Apple (menu Développer) pour contrôler cet onglet.`,
-        });
-      }
+            : `${browser.app} doit autoriser JavaScript depuis les événements Apple (Afficher > Développeur) pour contrôler cet onglet.`,
+        };
+      }));
+      rows.push(...probed);
     }
     if (!rows.length && errors.length) throw new Error(errors[0]);
     return rows;
@@ -274,7 +342,9 @@ function createBrowserMedia({ platform = process.platform, execFile = cp.execFil
     async list() {
       if (platform !== 'darwin') return [];
       if (cached && Date.now() - cachedAt < CACHE_MS) return cached.map((row) => ({ ...row }));
-      const rows = await readAll();
+      // The card polls and a command can look at the same instant: one tab read is shared.
+      if (!inflight) inflight = readAll().finally(() => { inflight = null; });
+      const rows = await inflight;
       cached = rows;
       cachedAt = Date.now();
       return rows.map((row) => ({ ...row }));
@@ -286,23 +356,27 @@ function createBrowserMedia({ platform = process.platform, execFile = cp.execFil
       const [browserId, windowIndex, tabIndex] = String(session?.id || '').split(':');
       const browser = browsers.find((item) => item.id === browserId);
       if (!browser || !Number(windowIndex) || !Number(tabIndex)) throw new Error('Onglet musical inconnu.');
-      if (!['play', 'pause', 'seek'].includes(action)) {
-        throw new Error(`${browser.app} n’expose pas cette commande pour cet onglet : utilisez les touches média.`);
+      if (!['play', 'pause', 'seek', 'next', 'previous'].includes(action)) {
+        throw new Error(`${browser.app} n’expose pas cette commande pour cet onglet.`);
       }
       if (action === 'seek' && !Number.isFinite(Number(value))) throw new Error('Position de lecture invalide.');
       let outcome;
       try {
-        outcome = String(await runInTab(browser, Number(windowIndex), Number(tabIndex), controlScript(action, value)) || '').trim();
+        outcome = String(await runInTab(browser, Number(windowIndex), Number(tabIndex), controlScript(action, value, session?.service)) || '').trim();
       } catch (error) {
         if (isJavaScriptRefused(error)) {
-          throw new Error(`${browser.app} doit autoriser JavaScript depuis les événements Apple (menu Développer) pour contrôler cet onglet.`);
+          throw new Error(`${browser.app} doit autoriser JavaScript depuis les événements Apple (Afficher > Développeur) pour contrôler cet onglet.`);
         }
         throw new Error(`${browser.app} a refusé la commande : ${error?.message || error}`);
       }
       if (outcome === 'missing') throw new Error(`${browser.app} ne joue aucun média dans cet onglet.`);
-      if (outcome === 'unsupported') return { ok: false, status: 'unsupported', error: `${browser.app} n’expose pas cette commande.` };
+      if (outcome === 'unsupported') return { ok: false, status: 'unsupported', error: `${browser.app} n’expose pas cette commande pour cet onglet.` };
       if (outcome === 'error') throw new Error(`${browser.app} a refusé la commande.`);
-      return { ok: true, mechanism: 'element' };
+      // The next list must reflect the command that was just accepted, not the state cached
+      // before it: the card refreshes a moment later and should already show the new one.
+      cachedAt = 0;
+      if (outcome === 'already') return { ok: true, mechanism: 'state' };
+      return { ok: true, mechanism: outcome === 'button' ? 'button' : 'element' };
     },
   };
 }
@@ -310,6 +384,7 @@ function createBrowserMedia({ platform = process.platform, execFile = cp.execFil
 module.exports = {
   MAC_BROWSERS,
   PROBE_SCRIPT,
+  probeScript,
   MAX_MEDIA_SECONDS,
   createBrowserMedia,
   musicTarget,

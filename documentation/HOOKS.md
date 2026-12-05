@@ -148,6 +148,16 @@ There is nothing to restart: Freebuff reads the hooks file and the approvals on 
 **Settings → Hooks** is empty while `~/.agents/hooks.json` has the two entries, check that you are in
 Freebuff Desktop (not a cloud session) and that the file is readable.
 
+**Diagnose.** Freebuff runs the hook in its own process, so Capri's log cannot show a hook that never
+started. Every call appends one line to `capri-freebuff-hook.log` in the system temp folder
+(`node -e "console.log(require('os').tmpdir())"` prints it): the event and tool names, the session,
+and the delivery status — never a prompt, a path or tool output. The file is bounded and safe to
+delete. No line at all means Freebuff never ran the hook (not switched on, not approved, or the
+command changed); `response {"status":200}` means Capri received it; `failed` means Capri was not
+listening (closed, or the port was taken). Started with `--dev`, Capri also logs each Freebuff event
+it receives, forwards and hands to her (`[freebuff:bridge]`, `[freebuff:renderer]`,
+`[freebuff:brain]`), including the quiet timer and the "done" line.
+
 ## If Capri sees nothing
 
 - **Is she running?** `curl http://127.0.0.1:47823/health` answers
@@ -158,6 +168,9 @@ Freebuff Desktop (not a cloud session) and that the file is readable.
   `PostToolUse` was not: they are approved separately. Turn the second entry on in **Settings →
   Hooks**; until then Capri never receives a completion, so the turn only closes on her longer
   fallback instead of the 20-second one.
+- **Read `capri-freebuff-hook.log`** (Freebuff only): it tells whether the hook ran, what it sent and
+  whether Capri answered. No line at all is the proof Freebuff never ran it, so the approval is the
+  thing to fix, not Capri.
 - **Did you accept the hook in that application?** This is the usual reason: the file is right and
   the app has not approved it. Codex: `/hooks`. Freebuff: **Settings → Hooks**. Claude Code:
   `/hooks` and a trusted folder. Antigravity: a new conversation. OpenCode: a restart.

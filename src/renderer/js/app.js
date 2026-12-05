@@ -861,7 +861,14 @@ async function boot() {
   };
   brain.onSatelliteTest = () => satelliteTest.run();
 
-  host.onClaudeEvent((evt) => brain.handle(evt));
+  host.onClaudeEvent((evt) => {
+    if (String(evt?.session_id || '').startsWith('freebuff:')) {
+      devLog('[freebuff:renderer] event received', {
+        name: evt.hook_event_name, tool: evt.tool_name || null, session: evt.session_id,
+      });
+    }
+    brain.handle(evt);
+  });
   let lastFg = null;
   host.onWindows((data) => {
     capri.setWindows(data);

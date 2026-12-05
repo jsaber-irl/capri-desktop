@@ -47,7 +47,14 @@ function slim(evt) {
   return out;
 }
 
-function run(adapt = (evt) => evt) {
+function run(adapt = (evt) => evt, { debug = null } = {}) {
+  // Diagnostics are optional and never allowed to get in the assistant's way: a hook stays silent
+  // on stdout/stderr and always exits 0, even when its own log is unwritable.
+  const note = (stage, data = {}) => {
+    if (!debug) return;
+    try { debug(stage, data); } catch { /* diagnostics never break a hook */ }
+  };
+  note('start', { pid: process.pid });
   const bail = () => process.exit(0);
   setTimeout(bail, 2000).unref();
 
@@ -55,15 +62,17 @@ function run(adapt = (evt) => evt) {
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
     raw += chunk;
-    if (raw.length > 8 * 1024 * 1024) bail();
+    if (raw.length > 8 * 1024 * 1024) { note('drop', { reason: 'too large' }); bail(); }
   });
-  process.stdin.on('error', bail);
+  process.stdin.on('error', (error) => { note('failed', { reason: error.code || error.message }); bail(); });
   process.stdin.on('end', () => {
     let evt;
     try {
       evt = adapt(JSON.parse(raw));
-      if (!evt || typeof evt !== 'object') return bail();
+      if (!evt || typeof evt !== 'object') { note('drop', { reason: 'not an event' }); return bail(); }
+      note('event', { name: evt.hook_event_name, session: evt.session_id, tool: evt.tool_name || null });
     } catch {
+      note('drop', { reason: 'unreadable event' });
       return bail();
     }
     const body = JSON.stringify(slim(evt));
@@ -75,11 +84,12 @@ function run(adapt = (evt) => evt) {
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
       timeout: 800,
     }, (res) => {
+      note('response', { status: res.statusCode });
       res.resume();
       res.on('end', bail);
     });
-    req.on('timeout', () => { req.destroy(); bail(); });
-    req.on('error', bail);
+    req.on('timeout', () => { note('failed', { reason: 'timeout' }); req.destroy(); bail(); });
+    req.on('error', (error) => { note('failed', { reason: error.code || error.message }); bail(); });
     req.end(body);
   });
 }

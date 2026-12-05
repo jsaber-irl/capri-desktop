@@ -2,6 +2,7 @@
 
 import { linesFor, ASSISTANT_NAMES } from './lines.js';
 import { pick, fmt, duration, basename, rand } from './util.js';
+import { devLog } from './dev-log.js';
 
 // What each assistant's hooks can tell her. Antigravity has no prompt event; Freebuff only sees
 // tool activity, so neither a prompt nor an end of turn: for those a task starts at its first tool
@@ -18,6 +19,9 @@ const SLOW_TOOL_MS = 600000;
 // A completion that arrives after the turn was closed is the tail of that turn (a parallel tool
 // finishing late), not a new one: it must not reopen the task nor say "done" again.
 const CLOSED_GRACE_MS = 60000;
+// If the victory act is cut short, the callback that brings the "done" panel in can be lost: the
+// line must still come. This is the longest she waits after the turn closed.
+const CELEBRATE_FALLBACK_MS = 6000;
 
 const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const HACKING_TOOLS = new Set(['Bash', 'PowerShell', 'WebFetch', 'WebSearch', 'Agent', 'Task']);
@@ -107,6 +111,9 @@ export class Brain {
     if (evt.hook_event_name === 'CapriSatelliteTest') return this.onSatelliteTest?.();
     // Assistant hooks mark their sessions: only the ones she watches count
     const source = sourceOf(evt);
+    if (source === 'freebuff' && (!this.watching || !this.assistants.includes(source))) {
+      devLog('[freebuff:brain] ignored', { watching: this.watching, assistants: this.assistants });
+    }
     if (!evt.demo && !this.assistants.includes(source)) {
       this.onRival?.(source === 'agy' ? 'gemini' : source);
       return undefined;
@@ -123,6 +130,14 @@ export class Brain {
     // tool has been quiet long enough (see armFinish). A completed tool also opens the task when
     // Capri started watching mid-turn, and marks the action she was showing as finished.
     if ((name === 'PostToolUse' || name === 'PostToolUseFailure') && NO_STOP.has(s.assistant)) this.onToolDone(evt, s);
+    if (s.assistant === 'freebuff') {
+      devLog('[freebuff:brain] event', {
+        name, tool: evt.tool_name || null, session: s.id,
+        working: s.working, taskStart: Boolean(s.taskStart), completed: s.completed || 0,
+        taskCompleted: s.taskCompleted || 0,
+        doneTimer: Boolean(s.doneTimer), closedAgo: s.closedAt ? Date.now() - s.closedAt : null,
+      });
+    }
     // these three put her somewhere themselves; anything else just brings her out of hiding
     if (name === 'UserPromptSubmit' || name === 'Stop' || name === 'Notification') this.capri.wake();
     else this.capri.attend();
@@ -232,7 +247,7 @@ export class Brain {
   onTool(evt, s) {
     // no prompt event to open a task with (Antigravity, Freebuff): its first tool does
     if (!s.taskStart && NO_PROMPT.has(s.assistant)) {
-      Object.assign(s, { taskStart: Date.now(), count: 0, files: new Set(), log: [], closedAt: 0 });
+      Object.assign(s, { taskStart: Date.now(), count: 0, files: new Set(), log: [], closedAt: 0, taskCompleted: 0 });
       this.tally(evt)?.prompt(s.project); // counted for her report card, which has no prompt to count otherwise
       this.capri.goToWork();
     }
@@ -331,7 +346,7 @@ export class Brain {
     if (wasWorking || s.count) {
       this.tally(evt)?.done({ files: s.files.size, ms: s.taskStart ? Date.now() - s.taskStart : 0, project: s.project });
       this.heart?.event('claudeDone');
-      if (!evt.demo) this.bond?.add('claude', 1); // work done together
+      // Work is recorded by the heart and the mission; the bond grows from your conversations.
     }
 
     if (!this.busySessions.length) {
@@ -382,16 +397,24 @@ export class Brain {
   // turn is announced. A completion after that end belongs to the turn just closed, not a new one.
   onToolDone(evt, s) {
     s.completed = (s.completed || 0) + 1;
+    if (s.assistant === 'freebuff') {
+      devLog('[freebuff:brain] PostToolUse', {
+        session: s.id, completed: s.completed, taskCompleted: s.taskCompleted || 0,
+        taskStart: Boolean(s.taskStart), closedAgo: s.closedAt ? Date.now() - s.closedAt : null,
+      });
+    }
     if (!s.taskStart && s.closedAt && Date.now() - s.closedAt < CLOSED_GRACE_MS) {
       if (s.doneTimer) clearTimeout(s.doneTimer);
       s.doneTimer = 0;
+      if (s.assistant === 'freebuff') devLog('[freebuff:brain] late completion ignored', { session: s.id, closedAgo: Date.now() - s.closedAt });
       return;
     }
     if (!s.taskStart) {
-      Object.assign(s, { taskStart: Date.now(), count: 0, files: new Set(), log: [], closedAt: 0 });
+      Object.assign(s, { taskStart: Date.now(), count: 0, files: new Set(), log: [], closedAt: 0, taskCompleted: 0 });
       this.tally(evt)?.prompt(s.project);
       this.capri.goToWork();
     }
+    s.taskCompleted = (s.taskCompleted || 0) + 1;
     s.working = true;
     this.armFinish(s);
   }
@@ -399,28 +422,46 @@ export class Brain {
   // Freebuff has no Stop hook: the end of a turn is inferred from quiet, on the last tool.
   // Any new event on the session cancels it; Stop (every other assistant) never arms it.
   armFinish(s, ms = QUIET_DONE_MS) {
+    const replaced = Boolean(s.doneTimer);
     if (s.doneTimer) clearTimeout(s.doneTimer);
     s.doneTimer = 0;
-    if (!NO_STOP.has(s.assistant) || !s.working) return;
+    if (!NO_STOP.has(s.assistant) || !s.working) {
+      if (s.assistant === 'freebuff') devLog('[freebuff:brain] armFinish skipped', { session: s.id, working: s.working });
+      return;
+    }
     s.doneTimer = setTimeout(() => this.finishQuiet(s), ms);
     s.doneTimer?.unref?.();
+    if (s.assistant === 'freebuff') devLog('[freebuff:brain] armFinish', { session: s.id, ms, replaced });
   }
 
   // A tool started. Its completion is what really closes the turn; this is the fallback for a long
-  // tool (once this assistant has ever reported a completion) or for Freebuff's PostToolUse not
-  // being switched on (nothing has ever completed).
+  // tool (once this task has reported a completion) or for Freebuff's PostToolUse not being
+  // switched on (nothing has completed in this task). The count is per task: a completion missed
+  // in one turn must not make every later turn wait ten minutes.
   armTool(s) {
-    this.armFinish(s, s.completed ? SLOW_TOOL_MS : STUCK_TOOL_MS);
+    const ms = s.taskCompleted ? SLOW_TOOL_MS : STUCK_TOOL_MS;
+    if (s.assistant === 'freebuff') {
+      devLog('[freebuff:brain] PreToolUse fallback', {
+        session: s.id, ms, completed: s.completed || 0, taskCompleted: s.taskCompleted || 0,
+      });
+    }
+    this.armFinish(s, ms);
   }
 
   finishQuiet(s) {
     s.doneTimer = 0;
-    if (!s.working || this.sessions.get(s.id) !== s) return;
+    if (!s.working || this.sessions.get(s.id) !== s) {
+      if (s.assistant === 'freebuff') {
+        devLog('[freebuff:brain] finishQuiet skipped', {
+          session: s.id, working: s.working, current: this.sessions.get(s.id) === s,
+        });
+      }
+      return;
+    }
     s.working = false;
     const ms = s.taskStart ? Date.now() - s.taskStart : 0;
     this.mission?.done({ files: s.files.size, ms, project: s.project });
     this.heart?.event('claudeDone');
-    this.bond?.add('claude', 1);
     if (!this.busySessions.length) {
       this.panel.setTicker(null);
       this.capri.setMode('idle');
@@ -432,10 +473,39 @@ export class Brain {
       s.taskStart && duration(ms, this.lang),
     ].filter(Boolean).join(' · ');
     const line = () => this.say('done', pick(this.t.done), s, { summary, hold: 14000 });
-    if (s.count >= 3 || ms > 20000) this.capri.celebrate({ onSpeak: line });
-    else line();
+    const bigJob = s.count >= 3 || ms > 20000;
+    if (bigJob) {
+      let said = false;
+      let fallback = 0;
+      const sayOnce = () => {
+        if (said) return;
+        said = true;
+        if (fallback) clearTimeout(fallback);
+        devLog('[freebuff:brain] saying done', { session: s.id, bigJob, via: 'celebrate', count: s.count, ms });
+        line();
+      };
+      fallback = setTimeout(() => {
+        devLog('[freebuff:brain] celebration fallback fired', { session: s.id, said });
+        sayOnce();
+      }, CELEBRATE_FALLBACK_MS);
+      fallback?.unref?.();
+      try {
+        Promise.resolve(this.capri.celebrate({ onSpeak: sayOnce })).then(() => {
+          devLog('[freebuff:brain] celebration finished', { session: s.id, said });
+        }).catch((error) => {
+          devLog('[freebuff:brain] celebration failed', { session: s.id, error: String(error?.message || error) });
+          sayOnce();
+        });
+      } catch (error) {
+        devLog('[freebuff:brain] celebration threw', { session: s.id, error: String(error?.message || error) });
+        sayOnce();
+      }
+    } else {
+      devLog('[freebuff:brain] saying done', { session: s.id, bigJob, via: 'direct', count: s.count, ms });
+      line();
+    }
     // the next tool opens a new task; a completion arriving right after is still this turn's
-    Object.assign(s, { taskStart: null, count: 0, files: new Set(), log: [], closedAt: Date.now() });
+    Object.assign(s, { taskStart: null, count: 0, files: new Set(), log: [], closedAt: Date.now(), taskCompleted: 0 });
   }
 
   onStopFailure(evt, s) {

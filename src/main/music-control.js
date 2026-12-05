@@ -63,6 +63,13 @@ function mediaSeconds(value) {
   return number;
 }
 
+function mediaMilliseconds(value) {
+  if (value == null || value === '') return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0 || number > MAX_MEDIA_SECONDS * 1000) return null;
+  return number;
+}
+
 // https and data URLs, plus `file:` for a desktop reader whose artwork is a local file (MPRIS
 // points at the file on this PC). A web reader's probe is stricter than this, in browser-media.
 function imageSource(value) {
@@ -91,6 +98,10 @@ function parseSessionMetadata(raw = {}) {
     artworkSize: String(source.artworkSize || '').trim().slice(0, 20) || '',
     duration,
     position,
+    durationMs: mediaMilliseconds(source.durationMs),
+    positionMs: mediaMilliseconds(source.positionMs),
+    // When the adapter read the position (ms since epoch), so a cached reader still advances it.
+    positionAt: optionalNumber(source.positionAt),
     readerKind: ['tab', 'element', 'native'].includes(String(source.readerKind || ''))
       ? String(source.readerKind)
       : null,
@@ -122,6 +133,9 @@ function normalizeSession(raw, adapter, platform = process.platform) {
     readerKind: metadata.readerKind || (mode === 'web' ? 'tab' : 'native'),
     duration: metadata.duration,
     position: metadata.position,
+    durationMs: metadata.durationMs,
+    positionMs: metadata.positionMs,
+    positionAt: metadata.positionAt,
     browser: mode === 'web', browserName: key,
     canNavigate: /^https?:\/\//i.test(String(raw.url || '')),
     canClose: mode === 'web' && Boolean(raw.url) && capability.available,
@@ -134,6 +148,8 @@ function normalizeSession(raw, adapter, platform = process.platform) {
     // A tab whose page cannot be read is shown, but never pretended to be controllable.
     canControl: raw.canControl !== false,
     note: optionalText(raw.note),
+    repeat: ['off', 'track', 'context'].includes(String(raw.repeat || '')) ? String(raw.repeat) : null,
+    shuffle: raw.shuffle === true,
     playing: state === 'playing', status: ['playing', 'paused', 'stopped'].includes(state) ? state : 'stopped',
     volume: optionalNumber(raw.volume), canVolume: raw.canVolume === true,
   };
@@ -150,13 +166,20 @@ function createMusicController({ platform = process.platform, adapters = createP
     }));
     const sessions = results.flat().filter((s) => s && s.id && !s.error);
     for (const session of sessions) if (session.playing) lastPlaying.set(`${session.adapter}:${session.id}`, now());
-    lastStatus = sessions;
-    return { ok: true, platform, sessions: sessions.map((s) => ({ ...s })), errors: results.flat().filter((s) => s?.error) };
+    // The Web API is the account the listener explicitly connected: when it has an active track,
+    // it is the authoritative Spotify session, and the system's duplicate is hidden.
+    const spotifyWeb = sessions.find((s) => s.adapter === 'spotify-web');
+    const visible = spotifyWeb
+      ? sessions.filter((s) => s.service !== 'spotify' || s.adapter === 'spotify-web')
+      : sessions;
+    lastStatus = visible;
+    return { ok: true, platform, sessions: visible.map((s) => ({ ...s })), errors: results.flat().filter((s) => s?.error) };
   }
 
-  async function command({ action = 'status', service = null, volume = null, position = null } = {}) {
+  async function command({ action = 'status', service = null, adapter = null, volume = null, position = null } = {}) {
     action = String(action).toLowerCase();
     service = service ? serviceName(service) : null;
+    adapter = adapter ? String(adapter).slice(0, 40) : null;
     if (!ACTIONS.has(action)) return { ok: false, status: 'unsupported', error: `Action musicale inconnue : ${action}` };
     if (action === 'volume' && (!Number.isFinite(Number(volume)) || Number(volume) < 0 || Number(volume) > 100)) {
       return { ok: false, status: 'invalid_value', error: 'Le volume doit être compris entre 0 et 100.' };
@@ -170,6 +193,7 @@ function createMusicController({ platform = process.platform, adapters = createP
     const snapshot = await list();
     let candidates = snapshot.sessions;
     if (service) candidates = candidates.filter((s) => s.service === service);
+    if (adapter) candidates = candidates.filter((s) => s.adapter === adapter);
     if (!candidates.length) {
       const unclassifiedWeb = service ? snapshot.sessions.filter((s) => s.mode === 'web' && s.service === 'unknown') : [];
       if (unclassifiedWeb.length) return { ok: false, status: 'service_unknown', service, sessions: unclassifiedWeb,
@@ -195,10 +219,10 @@ function createMusicController({ platform = process.platform, adapters = createP
     if (['volume', 'volup', 'voldown'].includes(action) && !target.canVolume) return { ok: false, status: 'unsupported', session: target, error: `Le réglage du volume n’est pas disponible via ${target.app}.` };
     if (action === 'seek' && !target.canSeek) return { ok: false, status: 'unsupported', session: target, error: `${target.app} ne permet pas de déplacer la lecture depuis Capri.` };
     if (action === 'repeat' && !target.canRepeat) return { ok: false, status: 'unsupported', session: target, error: `${target.app} ne permet pas de régler la lecture en boucle depuis Capri.` };
-    const adapter = adapters.find((item) => item.name === target.adapter);
+    const reader = adapters.find((item) => item.name === target.adapter);
     try {
       const value = action === 'volume' ? Number(volume) : action === 'seek' ? seekTarget : action === 'repeat' ? repeatOn : undefined;
-      const result = await adapter.control(target, action, value);
+      const result = await reader.control(target, action, value);
       if (result?.ok === false) return { ...result, session: target };
       if (action === 'play') target.playing = true;
       if (action === 'pause') target.playing = false;
@@ -266,11 +290,17 @@ function createPlatformAdapters(platform, { execFile = cp.execFile } = {}) {
         try {
           artwork = optionalText(await execFileAsync(execFile, 'osascript', ['-e', 'tell application "Spotify" to get artwork url of current track']));
         } catch { artwork = null; }
+        const durationMs = optionalNumber(duration);
+        const positionSeconds = optionalNumber(position);
         return [{
           id: 'spotify-native', service: 'spotify', app: 'Spotify', mode: 'native', status: state,
           title, artist, album, artwork, volume: optionalNumber(volume),
-          duration: optionalNumber(duration) === null ? null : Number(duration) / 1000,
-          position: optionalNumber(position), canVolume: true, canSeek: true, canRepeat: true,
+          duration: durationMs === null ? null : durationMs / 1000,
+          position: positionSeconds,
+          durationMs,
+          positionMs: positionSeconds === null ? null : Math.round(positionSeconds * 1000),
+          positionAt: Date.now(),
+          canVolume: true, canSeek: true, canRepeat: true,
         }];
       },
       async control(_session, action, value) {

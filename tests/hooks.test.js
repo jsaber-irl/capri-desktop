@@ -10,10 +10,10 @@ const { once } = require('node:events');
 const { createBridge } = require('../src/main/bridge');
 const { configure, EVENTS } = require('../scripts/install-codex-hooks');
 
-function invoke(script, input, port) {
+function invoke(script, input, port, env = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, '..', 'hooks', script)], {
-      env: { ...process.env, CAPRI_PORT: String(port) }, windowsHide: true,
+      env: { ...process.env, CAPRI_PORT: String(port), ...env }, windowsHide: true,
     });
     let output = '';
     child.stdout.on('data', (s) => { output += s; });
@@ -57,7 +57,7 @@ test('Codex activity, approval, completion travel through the real bridge and Br
   { get: (obj, key) => key in obj ? obj[key] : noop });
   const panel = new Proxy({ say(msg) { messages.push(msg); }, setTicker(value) { this.ticker = value; } },
     { get: (obj, key) => key in obj ? obj[key] : noop });
-  const brain = new Brain({ capri, panel, voice: { play: noop }, host: { cursor: async () => null }, lang: 'en', assistant: 'codex' });
+  const brain = new Brain({ capri, panel, bond: {}, voice: { play: noop }, host: { cursor: async () => null }, lang: 'en', assistant: 'codex' });
   t.after(() => clearInterval(brain.thinkTimer));
   const events = [];
   const pending = [];
@@ -252,7 +252,9 @@ test('Freebuff: its events reach her as its own sessions, and its hook never dec
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
-  const send = (evt) => invoke('capri-freebuff-hook.js', JSON.stringify(evt), port);
+  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'capri-freebuff-log-'));
+  t.after(() => fs.rmSync(logDir, { recursive: true, force: true }));
+  const send = (evt) => invoke('capri-freebuff-hook.js', JSON.stringify(evt), port, { TMPDIR: logDir });
 
   await send({ hook_event_name: 'PreToolUse', session_id: 's1', cwd: '/project', tool_name: 'run_terminal_command', tool_input: { command: 'npm test' } });
   await send({ hook_event_name: 'PostToolUse', session_id: 's1', cwd: '/project', tool_name: 'read_files', tool_input: { file_path: '/project/a.js' } });
@@ -268,6 +270,12 @@ test('Freebuff: its events reach her as its own sessions, and its hook never dec
   assert.equal(events[1].tool_input.file_path, '/project/a.js');
   assert.equal(events[2].tool_input.file_path, '/project/b.js');
   assert.equal(events[2].error, 'disk full');
+
+  // the hook's own side of the story: names and delivery only, never the command, path or output
+  const hookLog = fs.readFileSync(path.join(logDir, 'capri-freebuff-hook.log'), 'utf8');
+  assert.match(hookLog, /freebuff-hook adapt/);
+  assert.match(hookLog, /freebuff-hook response .*"status":200/);
+  assert.doesNotMatch(hookLog, /npm test|\/project|disk full/);
 
   // a payload it cannot read is dropped in silence rather than holding Freebuff up
   const count = events.length;
@@ -308,6 +316,38 @@ test('Freebuff: its events reach her as its own sessions, and its hook never dec
   const deadPort = closed.address().port;
   await new Promise((resolve) => closed.close(resolve));
   await invoke('capri-freebuff-hook.js', JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'read_files' }), deadPort);
+});
+
+test('Freebuff: a cut-short celebration cannot swallow the done line', async (t) => {
+  globalThis.matchMedia = () => ({ matches: false });
+  t.after(() => { delete globalThis.matchMedia; });
+  const { Brain } = await import(moduleUrl(path.join(__dirname, '../src/renderer/js/brain.js')));
+  const noop = () => {};
+  const stub = (obj) => new Proxy(obj, { get: (o, key) => (key in o ? o[key] : noop) });
+  const said = [];
+  const brain = new Brain({
+    capri: stub({
+      windows: { fg: null, wins: [] }, mode: 'idle', setMode(mode) { this.mode = mode; },
+      celebrate() { /* the victory act is cut before it reaches its speak cue */ },
+    }),
+    panel: stub({ say: (msg) => said.push(msg), setTicker() {} }),
+    // The real Bond has no add(): a completion must never depend on one.
+    bond: {},
+    voice: { play: noop }, host: { cursor: async () => null }, lang: 'en', assistant: 'freebuff',
+  });
+  t.after(() => clearInterval(brain.thinkTimer));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  await brain.handle({ hook_event_name: 'PreToolUse', session_id: 'freebuff:cut', cwd: '/p', tool_name: 'Read' });
+  const session = brain.sessions.get('freebuff:cut');
+  session.count = 3; // a big job goes through the victory act
+  brain.finishQuiet(session);
+  assert.equal(brain.capri.mode, 'idle', 'a completion always returns her to idle');
+  assert.notEqual(said.at(-1)?.kind, 'done', 'the panel waits for the celebration');
+
+  t.mock.timers.tick(6000);
+  assert.equal(said.at(-1)?.kind, 'done', 'the done line still comes when the act is cut');
+  assert.equal(session.working, false);
 });
 
 test('Freebuff installer preserves other hooks, is idempotent, backs up, and uninstalls only Capri', () => {
@@ -475,6 +515,8 @@ test('Freebuff sends no end of turn: a task opens at its first tool and closes w
   await brain.handle({ hook_event_name: 'PreToolUse', session_id: 'freebuff:turn', cwd: '/rps', tool_name: 'Read', tool_input: { file_path: '/rps/a.js' } });
   assert.equal(brain.mission.day.prompts, 2);
   assert.equal(brain.sessions.get('freebuff:turn').count, 1);
+  // a completion from the previous turn must not stretch this one's fallback to ten minutes
+  assert.equal(session.doneTimer._idleTimeout, 90000);
 
   // a completed tool with no prompt event before it (she started watching mid-turn) opens the task
   await brain.handle({ hook_event_name: 'PostToolUse', session_id: 'freebuff:mid', cwd: '/api', tool_name: 'Bash', tool_input: { command: 'ls' } });

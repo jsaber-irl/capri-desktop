@@ -259,6 +259,7 @@ h1 {
 }
 .ctl.ctl--play:hover { color: var(--ink); background: #ffffff; transform: scale(1.04); }
 .ctl.ctl--play:disabled { color: #8b919e; background: #dfe3ea; box-shadow: 0 0 0 1px rgba(255, 255, 255, .28); cursor: not-allowed; }
+.ctl--seek { font-size: 12px; font-weight: 700; letter-spacing: .02em; }
 .ctl--heart { color: #cfd5e3; font-size: 22px; }
 .ctl--heart.is-liked { color: var(--pink); text-shadow: 0 0 10px rgba(255, 46, 120, .7); }
 .ctl--toggle.is-on { color: var(--pink); background: rgba(255, 46, 120, .16); }

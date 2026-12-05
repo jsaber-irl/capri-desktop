@@ -31,7 +31,7 @@
       </div>
 
       <div class="player__progress">
-        <div id="progress" class="rail" role="slider" tabindex="0" aria-label="Progression" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="progress" class="rail" role="slider" tabindex="0" aria-label="Progression — cliquer ou glisser pour avancer ou reculer" title="Cliquer ou glisser pour avancer ou reculer" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="rail__track"><div id="fill" class="rail__fill"></div></div>
           <span id="knob" class="rail__knob"></span>
         </div>
@@ -45,7 +45,9 @@
         <button id="library" class="ctl" type="button" aria-label="Sons disponibles" title="Sons disponibles" aria-expanded="false">☰</button>
         <span class="ctl__gap" aria-hidden="true"></span>
         <button id="previous" class="ctl" type="button" aria-label="Précédent" title="Précédent">⏮</button>
+        <button id="rewind" class="ctl ctl--seek" type="button" aria-label="Reculer de 10 secondes" title="Reculer de 10 secondes">−10</button>
         <button id="toggle" class="ctl ctl--play" type="button" aria-label="Lecture" title="Lecture">▶</button>
+        <button id="forward" class="ctl ctl--seek" type="button" aria-label="Avancer de 10 secondes" title="Avancer de 10 secondes">+10</button>
         <button id="next" class="ctl" type="button" aria-label="Suivant" title="Suivant">⏭</button>
         <span class="ctl__gap" aria-hidden="true"></span>
         <button id="loop" class="ctl ctl--toggle" type="button" aria-label="Lecture en boucle" title="Lecture en boucle" aria-pressed="false">↻</button>
@@ -67,9 +69,11 @@
       <div class="sources__body">
         <h2>Sons intégrés à Capri</h2>
         <div id="sources-capri" class="sources__list"></div>
+        <h2>Comptes</h2>
+        <div id="sources-accounts" class="sources__list"></div>
         <h2>Lecteurs détectés</h2>
         <div id="sources-external" class="sources__list"></div>
-        <p class="sources__hint">Capri lance ses propres sons. Pour Spotify, Deezer et Apple Music, le système ne fournit que la piste en cours : elle peut être contrôlée, pas lancée à la demande. Les onglets de Safari, Chrome, Edge, Brave et Vivaldi sont lus directement : YouTube Music, Spotify, Deezer, SoundCloud, Apple Music et TIDAL, sans ouvrir de fenêtre Capri. L’onglet du navigateur qui joue la piste peut être fermé depuis cette liste, à condition que le système puisse vérifier qu’il a bien disparu : sinon le bouton reste inactif et dit pourquoi.</p>
+        <p class="sources__hint">Connecte ton compte Spotify avec l’API : Capri lit la piste en cours, la durée et la progression, et peut avancer, reculer ou répéter. Deezer se connecte dans ton navigateur, et Capri pilote le lecteur détecté. Capri ne voit ni mot de passe ni identifiant ; les jetons Spotify sont conservés chiffrés par le système. Pour Spotify, Deezer et Apple Music, le système ne fournit que la piste en cours : elle peut être contrôlée, pas lancée à la demande. Les onglets de Safari, Chrome, Edge, Brave et Vivaldi sont lus directement : YouTube Music, Spotify, Deezer, SoundCloud, Apple Music et TIDAL, sans ouvrir de fenêtre Capri. L’onglet du navigateur qui joue la piste peut être fermé depuis cette liste, à condition que le système puisse vérifier qu’il a bien disparu : sinon le bouton reste inactif et dit pourquoi.</p>
       </div>
     </section>
 

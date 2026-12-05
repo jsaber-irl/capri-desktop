@@ -2078,6 +2078,10 @@ const more = {
         c.hide();
         host.farewellStart?.();
       }),
+      button(m.restart, () => {
+        c.hide();
+        host.restart?.();
+      }),
       button(m.quit, () => {
         c.hide();
         host.quit?.();

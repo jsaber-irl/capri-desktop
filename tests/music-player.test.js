@@ -335,7 +335,7 @@ function makeElement(id) {
 
 // A player document in a throwaway context: the same script the window runs, a fake DOM and a
 // writable localStorage that records every write to the remembered-session record.
-function openPlayer({ memory = null, sessions = [], catalog = CATALOG, closeTabResult = { ok: true, status: 'closed' } } = {}) {
+function openPlayer({ memory = null, sessions = [], catalog = CATALOG, closeTabResult = { ok: true, status: 'closed' }, mediaResult = { ok: true }, spotifyConnected = false } = {}) {
   const elements = new Map();
   const document = {
     hidden: false,
@@ -349,9 +349,12 @@ function openPlayer({ memory = null, sessions = [], catalog = CATALOG, closeTabR
   const writes = [];
   const playbackResults = [];
   const closeTabRequests = [];
+  const accountRequests = [];
+  const seekRequests = [];
   const intervals = [];
   const windowHandlers = {};
   const clock = { now: 1_000_000 };
+  let connected = spotifyConnected;
   const window = {
     __capriMusicPlayerInitialized: false,
     CapriMusicLibrary: catalog,
@@ -368,7 +371,12 @@ function openPlayer({ memory = null, sessions = [], catalog = CATALOG, closeTabR
       musicPlayerReady: async () => ({ ok: true }),
       musicPlayerPrefs: async () => ({ ok: true, loop: false, liked: [] }),
       musicPlayerSessions: async () => ({ ok: true, sessions }),
-      musicPlayerMedia: async () => ({ ok: true }),
+      musicPlayerSpotifyStatus: async () => ({ ok: true, connected, accountName: connected ? 'Tester' : '', error: '' }),
+      musicPlayerSpotifyConnect: async () => { connected = true; return { ok: true, accountName: 'Tester' }; },
+      musicPlayerSpotifyDisconnect: async () => { connected = false; return { ok: true }; },
+      musicPlayerAccount: async (service) => { accountRequests.push(service); return { ok: true, service }; },
+      musicPlayerSeek: async (request) => { seekRequests.push(request); return { ok: true }; },
+      musicPlayerMedia: async () => mediaResult,
       musicPlayerLocalResult: async (result) => { playbackResults.push(result); return { ok: true }; },
       musicPlayerCloseTab: async (request) => { closeTabRequests.push(request); return closeTabResult; },
       musicPlayerClose: async () => ({ ok: true }),
@@ -394,6 +402,8 @@ function openPlayer({ memory = null, sessions = [], catalog = CATALOG, closeTabR
     store,
     playbackResults,
     closeTabRequests,
+    accountRequests,
+    seekRequests,
     clock,
     async play(id) {
       for (const handler of windowHandlers['capri:music-local-play'] || []) {
@@ -402,6 +412,8 @@ function openPlayer({ memory = null, sessions = [], catalog = CATALOG, closeTabR
       await flush();
     },
     tick() { for (const callback of intervals) callback(); },
+    // The last interval installed at start-up is the progress ticker (the session poll is first).
+    tickPosition() { intervals.at(-1)?.(); },
     lastRecord() { return writes.length ? JSON.parse(writes.at(-1)) : null; },
   };
   return player;
@@ -577,6 +589,136 @@ test('the tab that plays the track is closed from the card, and a system without
   assert.deepEqual(labels, ['Actif', 'Fermer l’onglet']);
 });
 
+test('the sources panel offers the Spotify API, the Deezer official page, and marks the detected player', async () => {
+  const player = openPlayer({ sessions: [
+    { id: 'spotify-native', service: 'spotify', app: 'Spotify', title: 'Track', status: 'playing', playing: true },
+  ] });
+  await flush();
+  await flush();
+  player.elements.get('library').handlers.click[0]();
+  await flush();
+  await flush();
+
+  const rows = player.elements.get('sources-accounts').children;
+  assert.equal(rows.length, 2, 'both services are offered');
+  assert.match(rows[0].children[0].children[1].textContent, /Compte connecté/);
+  assert.equal(rows[0].children[1].textContent, 'Connecter');
+  assert.match(rows[1].children[0].children[1].textContent, /Se connecter dans le navigateur/);
+  assert.equal(rows[1].children[1].textContent, 'Se connecter');
+
+  rows[1].children[1].handlers.click[0]();
+  await flush();
+  assert.deepEqual(player.accountRequests, ['deezer'], 'the button opens only its own service page');
+});
+
+test('a saved Spotify account reopens with Disconnect only, and Connect comes back after it', async () => {
+  const player = openPlayer({ sessions: [], spotifyConnected: true });
+  await flush();
+  await flush();
+  player.elements.get('library').handlers.click[0]();
+  await flush();
+  await flush();
+
+  const accounts = () => player.elements.get('sources-accounts').children;
+  const spotify = accounts()[0];
+  assert.match(spotify.children[0].children[1].textContent, /API connectée/u);
+  assert.deepEqual(spotify.children.slice(1).map((button) => button.textContent), ['Déconnecter']);
+
+  spotify.children[1].handlers.click[0]();
+  await flush();
+  await flush();
+  assert.equal(accounts()[0].children[1].textContent, 'Connecter', 'the connect button returns only after disconnecting');
+});
+
+test('the play button reflects a successful command before the next poll', async () => {
+  const playing = {
+    id: 'spotify-web', service: 'spotify', app: 'Spotify (API)', title: 'Track',
+    artist: 'Artist', status: 'playing', playing: true, position: 30, duration: 200, canSeek: true, canRepeat: true,
+  };
+  const paused = { ...playing, status: 'paused', playing: false };
+  const pausing = openPlayer({ sessions: [playing], mediaResult: { ok: true, status: 'paused' } });
+  await flush();
+  await flush();
+  const pauseButton = pausing.elements.get('toggle');
+  assert.equal(pauseButton.textContent, '❚❚');
+  pauseButton.handlers.click[0]();
+  await flush();
+  assert.equal(pauseButton.textContent, '▶');
+  assert.equal(pauseButton.getAttribute('aria-label'), 'Lecture');
+
+  const resuming = openPlayer({ sessions: [paused], mediaResult: { ok: true, status: 'playing' } });
+  await flush();
+  await flush();
+  const playButton = resuming.elements.get('toggle');
+  assert.equal(playButton.textContent, '▶');
+  playButton.handlers.click[0]();
+  await flush();
+  assert.equal(playButton.textContent, '❚❚');
+  assert.equal(playButton.getAttribute('aria-label'), 'Pause');
+});
+
+test('opening the card mid-song uses the reported instant and advances the clock between reads', async () => {
+  const player = openPlayer({ sessions: [{
+    id: 'spotify-web', service: 'spotify', app: 'Spotify (API)', title: 'Mid-song track',
+    status: 'playing', playing: true, duration: 225.6, durationMs: 225600,
+    position: 59.6, positionMs: 59600, positionAt: 998500, canSeek: true,
+  }] });
+  await flush();
+  await flush();
+  assert.equal(player.elements.get('current').textContent, '1:01', 'the 1.5 s since the read are included');
+  assert.equal(player.elements.get('duration').textContent, '3:45');
+
+  player.clock.now += 1000;
+  player.tickPosition();
+  assert.equal(player.elements.get('current').textContent, '1:02', 'the clock keeps moving between two reads');
+  assert.equal(player.elements.get('duration').textContent, '3:45', 'the total length never moves');
+});
+
+test('the bar and the ten-second buttons move the track position', async () => {
+  const player = openPlayer({ sessions: [{
+    id: 'spotify-web', service: 'spotify', app: 'Spotify (API)', title: 'Seekable track',
+    status: 'paused', playing: false, duration: 200, durationMs: 200000,
+    position: 30, positionMs: 30000, canSeek: true, adapter: 'spotify-web',
+  }] });
+  await flush();
+  await flush();
+  assert.equal(player.elements.get('forward').disabled, false);
+  assert.equal(player.elements.get('rewind').disabled, false);
+
+  await player.elements.get('forward').handlers.click[0]();
+  await flush();
+  assert.equal(player.seekRequests.at(-1).position, 40);
+  assert.equal(player.seekRequests.at(-1).adapter, 'spotify-web');
+  assert.equal(player.elements.get('current').textContent, '0:40');
+
+  await player.elements.get('rewind').handlers.click[0]();
+  await flush();
+  assert.equal(player.seekRequests.at(-1).position, 30);
+  assert.equal(player.elements.get('current').textContent, '0:30');
+
+  // A reader that cannot seek keeps both buttons inert.
+  const readonly = openPlayer({ sessions: [{
+    id: 'radio', service: 'unknown', app: 'Radio', title: 'Live', status: 'playing', playing: true, duration: 100, canSeek: false,
+  }] });
+  await flush();
+  await flush();
+  assert.equal(readonly.elements.get('forward').disabled, true);
+  assert.equal(readonly.elements.get('rewind').disabled, true);
+});
+
+test('the duration label is exact to the second and its bar keeps milliseconds', async () => {
+  const player = openPlayer({ sessions: [{
+    id: 'spotify-web', service: 'spotify', app: 'Spotify (API)', title: 'Long track',
+    status: 'paused', playing: false, duration: 225.6, durationMs: 225600,
+    position: 59.6, positionMs: 59600, canSeek: true,
+  }] });
+  await flush();
+  await flush();
+  assert.equal(player.elements.get('duration').textContent, '3:45');
+  assert.equal(player.elements.get('current').textContent, '0:59');
+  assert.equal(player.elements.get('progress').getAttribute('aria-valuemax'), '225');
+});
+
 test('the service used last comes back when it is still listed, and nothing is started', async () => {
   const sessions = [
     { id: 'deezer-native', service: 'deezer', app: 'Deezer', title: 'Deezer track', status: 'paused', playing: false, position: 30, duration: 200 },
@@ -592,4 +734,35 @@ test('the service used last comes back when it is still listed, and nothing is s
   await flush();
   await flush();
   assert.equal(fresh.elements.get('title').textContent, 'Spotify track', 'without a record the playing player is shown');
+});
+
+test('connecting an account opens only the two official pages, for the mini-player window only', async () => {
+  const handlers = new Map();
+  const ipcMain = { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn) };
+  class FakeWindow extends EventEmitter {
+    constructor() {
+      super(); this.dead = false; this.webContents = { mainFrame: {}, send() {}, on() {}, once() {} };
+      FakeWindow.last = this;
+    }
+    isDestroyed() { return this.dead; }
+    removeMenu() {}
+    loadURL() {}
+    close() { this.dead = true; this.emit('closed'); }
+  }
+  const opened = [];
+  createMusicPlayer({
+    BrowserWindow: FakeWindow, ipcMain, preload: '', protocolUrl: 'capri://music', lang: () => 'fr',
+    playTrack: () => {}, media: async () => ({ ok: true }), listMedia: async () => [],
+    openAccount: async (service) => { opened.push(service); return { ok: true }; },
+  }).show();
+  const window = FakeWindow.last;
+  const owner = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+  const account = handlers.get('music-player:account');
+
+  assert.deepEqual(await account(owner, 'spotify'), { ok: true, service: 'spotify' });
+  assert.deepEqual(await account(owner, 'deezer'), { ok: true, service: 'deezer' });
+  assert.deepEqual(opened, ['spotify', 'deezer']);
+  assert.deepEqual(await account(owner, 'apple'), { ok: false, error: 'Service inconnu.' });
+  assert.deepEqual(await account({ sender: {} }, 'spotify'), { ok: false, error: 'Accès refusé.' });
+  assert.deepEqual(opened, ['spotify', 'deezer'], 'a refused or unknown request opens nothing');
 });

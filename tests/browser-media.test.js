@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  createBrowserMedia, musicTarget, cleanTabTitle,
+  createBrowserMedia, musicTarget, cleanTabTitle, probeScript, controlScript,
 } = require('../src/main/browser-media');
 const { serviceName, createMusicController } = require('../src/main/music-control');
 
@@ -22,7 +22,7 @@ function fakeExec({ running = [], tabs = '', probe = '', probeError = null, cont
     }
     scripts.push(script);
     if (script.includes('¦')) { done(null, typeof tabs === 'function' ? tabs(script) : tabs, ''); return; }
-    if (script.includes('mediaSession')) {
+    if (script.includes('JSON.stringify')) {
       if (probeError) { done(probeError, '', probeError.stderr || probeError.message); return; }
       done(null, typeof probe === 'function' ? probe(script) : probe, '');
       return;
@@ -45,6 +45,7 @@ const probe = JSON.stringify({
   playing: true,
   position: 61,
   duration: 211,
+  element: 'video',
 });
 
 test('only the known music sites of a running browser become sessions', async () => {
@@ -70,6 +71,63 @@ test('only the known music sites of a running browser become sessions', async ()
   assert.equal(session.note, null);
   assert.match(scripts[0], /tell application "Google Chrome"/, 'the tab list is read from Chrome itself');
   assert.match(scripts.at(-1), /execute \(tab 2 of window 1\) javascript/, 'the probe runs in that exact tab');
+});
+
+test('a Spotify tab is read and driven through its own controls when no media element is exposed', async () => {
+  const domProbe = JSON.stringify({
+    version: 3,
+    title: 'Consume',
+    artist: 'Chase Atlantic',
+    album: '',
+    artwork: [{ src: 'https://i.scdn.co/image/cover.jpg', sizes: '' }],
+    playing: true,
+    playbackState: 'playing',
+    position: 61,
+    duration: 213,
+    element: '',
+  });
+  const { execFile, scripts } = fakeExec({
+    running: ['Google Chrome'],
+    tabs: '1¦1¦Consume - Chase Atlantic - Spotify¦https://open.spotify.com/track/1',
+    probe: domProbe,
+    controlOut: 'button',
+  });
+  const media = createBrowserMedia({ platform: 'darwin', execFile });
+  const [session] = await media.list();
+
+  assert.equal(session.service, 'spotify');
+  assert.equal(session.title, 'Consume');
+  assert.equal(session.artist, 'Chase Atlantic');
+  assert.equal(session.artwork, 'https://i.scdn.co/image/cover.jpg');
+  assert.equal(session.status, 'playing');
+  assert.equal(session.canSeek, false, 'no media element means the progress bar stays read-only');
+  assert.equal(session.canControl, true);
+  assert.equal(session.note, null);
+
+  const played = await media.control(session, 'play');
+  assert.deepEqual(played, { ok: true, mechanism: 'button' });
+  assert.match(scripts.at(-1), /const isSpotify = true;/);
+  assert.match(scripts.at(-1), /control-button-playpause/);
+
+  await media.control(session, 'next');
+  assert.match(scripts.at(-1), /control-button-skip-forward/);
+  await media.control(session, 'previous');
+  assert.match(scripts.at(-1), /control-button-skip-back/);
+});
+
+test('the probe payload names the Spotify controls and stays safe inside AppleScript', () => {
+  const spotify = probeScript('spotify');
+  const youtube = probeScript('youtube');
+  assert.match(spotify, /const isSpotify = true;/);
+  assert.match(spotify, /context-item-info-title/);
+  assert.match(spotify, /control-button-playpause/);
+  assert.match(spotify, /playback-position/);
+  assert.match(youtube, /const isSpotify = false;/);
+  assert.doesNotMatch(spotify, /"/, 'the payload must stay free of double quotes');
+  assert.match(controlScript('play', 0, 'spotify'), /const isSpotify = true;/);
+  assert.match(controlScript('next', 0, 'spotify'), /control-button-skip-forward/);
+  assert.match(controlScript('previous', 0, 'spotify'), /control-button-skip-back/);
+  assert.match(controlScript('play', 0, 'youtube'), /const isSpotify = false;/);
 });
 
 test('a tab whose page refuses JavaScript stays listed, read-only, with the reason', async () => {
@@ -105,7 +163,18 @@ test('Safari tabs are read with do JavaScript and controlled in their own tab', 
   await media.control(session, 'seek', 42);
   assert.match(scripts.at(-1), /currentTime = 42/);
 
-  await assert.rejects(() => media.control(session, 'next'), /touches média/);
+  const unsupported = createBrowserMedia({
+    platform: 'darwin',
+    execFile: fakeExec({
+      running: ['Safari'],
+      tabs: '1¦1¦Track - YouTube Music¦https://music.youtube.com/watch?v=1',
+      probe,
+      controlOut: 'unsupported',
+    }).execFile,
+  });
+  const refusedNext = await unsupported.control(session, 'next');
+  assert.equal(refusedNext.ok, false);
+  assert.equal(refusedNext.status, 'unsupported');
   await assert.rejects(() => media.control(session, 'repeat', true), /boucle/);
   await assert.rejects(() => media.control({ id: 'nope' }, 'play'), /Onglet musical inconnu/);
 });
@@ -162,6 +231,9 @@ test('music site detection and tab titles stay narrow', () => {
   assert.equal(musicTarget('https://example.com/watch?v=1'), null);
   assert.equal(musicTarget('file:///tmp/song.html'), null);
   assert.equal(cleanTabTitle('Consume - Chase Atlantic - YouTube Music'), 'Consume - Chase Atlantic');
+  assert.equal(cleanTabTitle('Consume - song and lyrics by Chase Atlantic | Spotify'), 'Consume');
+  assert.equal(cleanTabTitle('Consume - Chase Atlantic | Spotify'), 'Consume - Chase Atlantic');
+  assert.equal(cleanTabTitle('Spotify – Web Player'), 'Spotify');
   assert.equal(serviceName('soundcloud'), 'soundcloud');
   assert.equal(serviceName('tidal'), 'tidal');
   assert.equal(cleanTabTitle(undefined), '');

@@ -45,8 +45,9 @@ capri-desktop/
 │   │   ├── games-window.js  Local game windows, reaction allowlist and column-move delivery
 │   │   ├── game-reactions.js  Reaction switch, 20 s apart and 30 a window session
 │   │   ├── game-commands-window.js  Per-game command profile editor window
-│   │   ├── music-player.js Fixed-size mini-player window, local-track requests and playback IPC
+│   │   ├── music-player.js Fixed-size mini-player window, accounts panel, local-track requests and playback IPC
 │   │   ├── music-control.js Shared media controller and platform reader adapters
+│   │   ├── spotify-api.js  Spotify Web API account: PKCE, sealed tokens, player state and controls
 │   │   ├── browser-media.js  Safari/Chrome/Edge/Brave/Vivaldi tab reader for music sites (macOS)
 │   │   ├── browser-tabs.js   Allowlisted tab list and the verified media-tab close
 │   │   ├── config.js        Persistent user configuration
@@ -185,7 +186,11 @@ layer that fails to load leaves her as she was, and no skin can execute code or 
 `src/main/main.js` acquires the single-instance lock, initializes configuration and services,
 registers IPC, creates the transparent overlay and tray, and starts watchers. `config.js` persists
 settings in Capri's user-data directory. Before configuration reaches a Renderer,
-`rendererConfig()` removes API key values. `setup.js` seals new keys with Electron `safeStorage`.
+`rendererConfig()` removes API key values. `setup.js` seals new keys with Electron `safeStorage`
+and exposes `openKey`, the unsealing function Main uses for the Spotify account on later launches.
+**Restart Capri** in the tray or the circular menu calls `app:restart`: `restartCapri()` flushes
+pending configuration, calls `app.relaunch()` and quits normally, so the new process loads the
+source tree on disk.
 
 ### Renderer composition
 
@@ -234,6 +239,15 @@ remembers the last reader and position in `localStorage` under `capri.music.last
 sanitised service name, a catalog id only for the local catalog, a bounded position, a timestamp)
 and offers **Resume at m:ss** on reopen; anything malformed is ignored, and it never autoplays,
 never opens the window and keeps no title, address or path.
+
+With a Spotify Premium account connected in **Accounts**, `spotify-api.js` is a media adapter beside
+the native and browser readers. Authorization uses the Authorization Code flow with PKCE, a loopback
+redirect, and no Client Secret; the access and refresh tokens are sealed with Electron `safeStorage`,
+and `openKey` unseals them after a restart. While the API adapter has a session, `music-control.js`
+hides the duplicate system Spotify reader. Spotify's exact `duration_ms` and `progress_ms` travel with
+a `positionAt` timestamp so the card can advance the clock between reads; the same `seek` command
+serves the bar and the **−10**/**+10** buttons. `music-player.js` exposes the status, connect and
+disconnect IPC; the renderer receives no token.
 
 The card is a fixed 600×400 window with no resize channel in either direction: it is opened at that
 size, Main exposes no size request, and only dragging its background moves it. The heart and repeat
@@ -570,6 +584,8 @@ npm run dist:linux
 The application's supported UI and dialogue languages are French, English, and Russian. System
 language detection selects among those languages and falls back to English. A configured AI model
 may answer in another language, but that does not mean Capri's interface or local feature messages
-support it. `npm run lang:audit` measures what another language would cost from the sources: 2159
-localised strings today (2108 in dictionaries, 51 inline triples in three files), and no gap left
-between French, English and Russian.
+support it. `npm run lang:audit` measures what another language would cost from the sources: 2161
+localised strings today (2110 in dictionaries, 51 inline triples in three files), and no gap left
+between French, English and Russian. The shared tables carry the same message keys in all three
+languages; Russian plural entries use `one`/`few`/`many`/`other`, while French and English use two
+forms.

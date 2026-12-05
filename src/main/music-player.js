@@ -24,6 +24,12 @@ function createMusicPlayer({
   // Closing the tab that owns the music: the adapter itself re-reads the tab list before it
   // answers, so a success here means the tab is really gone.
   closeMediaTab = async () => ({ ok: false, status: 'unsupported', reason: 'Fermeture non vérifiable sur ce système.' }),
+  // The account is connected on the service's official page, in the user's browser: Capri never
+  // asks for a password and stores no token. It only reads the player that page then exposes.
+  openAccount = async () => ({ ok: false, error: 'Connexion indisponible.' }),
+  // The Spotify Web API account: connected through PKCE, stored encrypted, and exposed as a media
+  // adapter by main.js. The card only needs its status and the two account actions here.
+  spotify = null,
   screen = null,
   getPreferences = () => ({ loop: false, liked: [] }),
   setPreferences = () => {},
@@ -41,6 +47,12 @@ function createMusicPlayer({
       && event.sender === win.webContents
       && (!event.senderFrame || event.senderFrame === win.webContents.mainFrame)
   );
+  // Only the identity of the reader travels: a bounded adapter name and service, never a device ID
+  // or anything the renderer could use to reach another window.
+  const mediaContext = (context = {}) => ({
+    ...(typeof context?.adapter === 'string' ? { adapter: context.adapter.slice(0, 40) } : {}),
+    ...(typeof context?.service === 'string' ? { service: context.service.slice(0, 24) } : {}),
+  });
 
   // Bottom of the screen, inside the work area: the Dock, the taskbar and the menu bar are
   // never covered, and the whole window stays visible.
@@ -208,8 +220,36 @@ function createMusicPlayer({
     return { ok: true };
   });
   ipcMain.handle('music-player:play', (event, request) => owns(event) ? playTrack(request) : { ok: false, error: 'Accès refusé.' });
-  ipcMain.handle('music-player:media', (event, action) => owns(event) ? media({ action }) : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('music-player:media', (event, action, context = {}) => owns(event) ? media({ action, ...mediaContext(context) }) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('music-player:sessions', (event) => owns(event) ? listMedia() : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('music-player:spotify-status', (event) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    try { return spotify?.status?.() || { ok: true, connected: false, accountName: '', error: '' }; }
+    catch (error) { return { ok: false, error: error?.message || 'Spotify est indisponible.' }; }
+  });
+  ipcMain.handle('music-player:spotify-connect', (event) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    if (!spotify?.connect) return { ok: false, error: 'Spotify est indisponible.' };
+    return spotify.connect();
+  });
+  ipcMain.handle('music-player:spotify-disconnect', (event) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    try { return spotify?.disconnect?.() || { ok: true }; }
+    catch (error) { return { ok: false, error: error?.message || 'La déconnexion Spotify a échoué.' }; }
+  });
+  ipcMain.handle('music-player:account', async (event, service) => {
+    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
+    const id = String(service || '');
+    if (id !== 'spotify' && id !== 'deezer') return { ok: false, error: 'Service inconnu.' };
+    try {
+      const result = await openAccount(id);
+      return result?.ok === true
+        ? { ok: true, service: id }
+        : { ok: false, error: result?.error || 'La page de connexion n’a pas pu être ouverte.' };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'La page de connexion n’a pas pu être ouverte.' };
+    }
+  });
   ipcMain.handle('music-player:tab', (event, request) => owns(event) ? tabAction(request) : { ok: false, error: 'Accès refusé.' });
   // Only the music tab the card is showing can be closed, and only its HTTP(S) address on an
   // allowlisted music host travels: the renderer never names a window, a tab index or a browser
@@ -274,11 +314,12 @@ function createMusicPlayer({
     const position = Number(request?.position);
     if (!Number.isFinite(position) || position < 0) return { ok: false, status: 'invalid_value', error: 'Position de lecture invalide.' };
     const service = typeof request?.service === 'string' ? request.service : null;
-    return media({ action: 'seek', position, service });
+    const adapter = typeof request?.adapter === 'string' ? request.adapter.slice(0, 40) : null;
+    return media({ action: 'seek', position, service, adapter });
   });
-  ipcMain.handle('music-player:repeat', (event, on) => {
+  ipcMain.handle('music-player:repeat', (event, on, context = {}) => {
     if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
-    return media({ action: 'repeat', position: on === true });
+    return media({ action: 'repeat', position: on === true, ...mediaContext(context) });
   });
   ipcMain.handle('music-player:minimize', (event) => {
     if (!owns(event)) return { ok: false, error: 'Accès refusé.' };

@@ -6,6 +6,27 @@ const { createMusicController, createPlatformAdapters, normalizeSession, service
 
 const session = (id, service, playing, extra = {}) => ({ id, service, app: id, mode: id.includes('browser') ? 'web' : 'native', playing, title: 'Night Drive', artist: 'Capri', album: 'After Dark', ...extra });
 
+test('the connected Spotify Web API hides the system duplicate and can be targeted by adapter', async () => {
+  const calls = [];
+  const controller = createMusicController({ adapters: [
+    {
+      name: 'spotify-web',
+      list: async () => [session('spotify-web', 'spotify', true, { app: 'Spotify (API)', mode: 'native', canSeek: true, canRepeat: true })],
+      control: async (target, action) => { calls.push([target.adapter, action]); return { ok: true }; },
+    },
+    {
+      name: 'system',
+      list: async () => [session('spotify-native', 'spotify', true)],
+      control: async () => { calls.push(['system']); return { ok: true }; },
+    },
+  ] });
+  const listed = await controller.list();
+  assert.deepEqual(listed.sessions.map((entry) => entry.adapter), ['spotify-web']);
+  const result = await controller.command({ action: 'pause', service: 'spotify', adapter: 'spotify-web' });
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, [['spotify-web', 'pause']]);
+});
+
 test('normalization preserves unavailable metadata as null and distinguishes stopped from paused', () => {
   const stopped = normalizeSession({ id: 'native', status: 'Stopped', duration: null, position: '', artwork: 'javascript:alert(1)' }, 'adapter', 'darwin');
   assert.equal(stopped.status, 'stopped');
