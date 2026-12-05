@@ -72,7 +72,7 @@ Project signature verification does not sign the macOS app bundle or the Windows
 - Windows uses NSIS's installer flow; no custom atomic rollback is implemented for a failed/interrupted NSIS transaction.
 - The automated updater tests use generated signing keys, temporary files, and a simulated HTTPS transport. They validate cryptographic and state logic, not live GitHub release operations or full installer execution on every OS/architecture.
 
-See [docs/UPDATES.md](docs/UPDATES.md) for the secret setup and release procedure.
+See [.project/others/UPDATES.md](.project/others/UPDATES.md) for the secret setup and release procedure.
 
 ## Desktop action guard
 
@@ -80,11 +80,11 @@ The single confirmed click path is now also bounded by `src/main/action-guard.js
 three decisions that the renderer cannot override: the profile (`locked`, `cautious`, `normal`,
 `autonomous`, `unlimited`), the hourly limit on executed clicks (0, 20, 60, 200 or none), the
 maximum duration of one allowed stretch (`actionMaxMinutes`, 60 minutes by default, 0 for none) and
-the user's global stop. A stretch starts when Capri starts, on **Reprendre les actions** and on any
+the user's global stop. A stretch starts when Capri starts, on **Resume actions** and on any
 deliberate profile change; the guard never restarts it by itself, so a forgotten session cannot run
 indefinitely. One narrower limit sits beside them: `actionExclusions` names screen rectangles
 (in display coordinates) where a click is refused with `excluded` before a plan is shown. The tray's
-**Définir une zone d’exclusion…** overlay draws one (drag, Escape cancels, 16 px minimum), saves it
+**Set an exclusion zone…** overlay draws one (drag, Escape cancels, 16 px minimum), saves it
 through `actionExclusions`, and the guard applies it without a restart. `computer-control.js` calls
 `authorize()` before taking a screenshot, after locating the point and before showing a proposal,
 again on confirmation with that point and the plan id, and once more before the platform adapter
@@ -137,7 +137,7 @@ Limits and gaps: the guard counts only outcomes recorded as `executed`, so a ref
 action does not consume the hourly allowance. It applies to confirmed desktop-control clicks and
 to typing; the global stop also releases window possession and refuses a new grab, but possession
 is not otherwise journaled. PC-care commands keep their existing per-operation confirmations; since
-the Partie A pass below they are also cancelled by the global stop and leave one `system`/`care`
+the Part A pass below they are also cancelled by the global stop and leave one `system`/`care`
 journal line. Volume, window placement, brightness, microphone mute, the default audio output, the
 Wi-Fi/Bluetooth radios, a window sent to another screen, minimise-all, the theme, game mode, a
 startup app and an overwritten saved setup each register their own inverse; the inverse stays a
@@ -272,7 +272,7 @@ settings/snippet/power paths in `system.js` answer with a named code (`permissio
 `unsupported-platform`, `busy`, `disabled`, `not-found`, `invalid`, `helper-failed`) and the shared
 sentence instead of a bare `false`, and one new rule, `not-ours`, says that something is not hers to
 remove. No refusal sentence, reason code or journal line carries a path, a file name or a value;
-the PC-care journal target is a short label from a fixed table (`nettoyage`, `micro`, `mode jeu`…).
+the PC-care journal target is a short label from a fixed table (cleanup, microphone, game mode…).
 Limits: `windows.js` keeps its own close-tab wording, and only wording and refusal codes changed,
 not the guard's authorization.
 
@@ -310,7 +310,92 @@ real preload and protocol: three rounds scored correctly, the match ended at thr
 match cleared the score, every scoring round reached the overlay, nothing was clipped at 540×520
 and the window logged no console error. The installed app was not clicked through by hand.
 
-## Partie A pass (2.9.0): voice, PC care, screen memory, skins, games, media tab and menus
+**Size (2.9.1).** The window's default size is now 540×570, so the emoji arena and the three buttons
+fit; `tests/games-window.test.js` asserts that size and that a smaller display still clamps it. The
+layout at 570 was not re-verified visually: the clipping check above was made at 540×520.
+
+## 2.9.1 pass: Freebuff, several assistants, mission accounting
+
+Reviewed against the 2.9.1 working tree. This pass is source-level plus automated tests; the runtime
+evidence is limited to the hook scripts driven through the real bridge module and one launch of the
+installed Freebuff command the way Freebuff launches it, against a running Capri. No Electron window
+was opened, and no approval dialog in another application was clicked.
+
+**Freebuff adapter.** `hooks/capri-freebuff-hook.js` reuses `hooks/capri-hook.js` and is observe-only:
+no standard output, exit 0, a 2 s bail, an 8 MiB input cap, a 280-character trim per field (6000 for
+the final message) and the same fixed field list, so file contents, command output and edit payloads
+never reach the app. It prefixes the session with `freebuff:` and translates Freebuff's tool names to
+the ones Capri already narrates (`run_terminal_command`, `process_start`, `process_write`,
+`terminal_write` and `request_elevation` → `Bash`; `write_file` → `Write`; `str_replace` and
+`apply_patch` → `Edit`; `read_files` → `Read`; `code_search` → `Grep`; `glob` → `Glob`;
+`list_directory` → `LS`; the web, agent and question tools to their Claude names). A `PostToolUse`
+carrying an error becomes `PostToolUseFailure`. Verified through the real bridge: `freebuff:s1`
+sessions, `Bash`/`Read`/`Write` events with their inputs, silence on malformed payloads and on a
+closed port.
+
+**Installer.** `scripts/install-freebuff-hooks.js` writes only `PreToolUse` and `PostToolUse` into
+`~/.agents/hooks.json` — the two events Freebuff Desktop runs, leaving the file's other events alone —
+validates the file's shape before rewriting it, keeps other hooks, writes a timestamped backup, is
+idempotent, removes only Capri's command, and refuses invalid JSON or an invalid hooks shape without
+changing a byte. Its command is plain ASCII, which Freebuff requires to show it for approval. The
+approval itself belongs to Freebuff: its packaged main process records a hash of the exact bytes,
+sealed with `safeStorage` and authenticated with an HMAC, and the runner filters hooks through
+`approvals.runnable()`, so nothing runs until the human switches it on in **Settings → Hooks**. Capri
+neither reads nor writes that record. Checked on the review machine: the file held both events and no
+`state.json.hook-approvals.json` existed, which is exactly why Freebuff ran nothing; launched the way
+Freebuff launches it, the same command reached Capri and marked the link. The approval click was not
+exercised — it is a human action in another application, by design.
+
+**Several assistants.** `config.assistants` (`null` = the single `assistant`, as before) is validated
+by `watching()`, which drops unknown ids, deduplicates and falls back to the resolved assistant. The
+tray ticks several, offers each one's hooks under **Hooks…**, and reads each assistant's file status
+on its own; the renderer's `Brain` accepts a session only when its prefix is in the watched set, so an
+unwatched assistant still only earns a rival line. No new IPC channel, no new permission, no new
+network destination.
+
+**Mission accounting without a completion event.** Antigravity has no prompt event, and Freebuff has
+neither a prompt nor an end of turn. A task now opens at the first tool when no prompt opened it — and
+counts that prompt, so the local mission log and the report card are no longer empty — and a Freebuff
+turn closes 20 seconds after its last completed tool: mission counted, done line, ticker cleared. The
+quiet timer exists only for Freebuff (`NO_STOP`), so every assistant that has a `Stop` hook is still
+ended by it. The action line keeps showing the tool that is running instead of claiming each one
+done — a Read ends in a second while the turn goes on — and Freebuff never shows the counted
+"thinking" ticker: silence there means the turn is ending, not a model thinking. A completion that
+arrives in the minute after the turn closed (`CLOSED_GRACE_MS`) is read as that turn's tail: it
+neither reopens the task nor announces a second done, which is what kept her repeating "done" after
+a turn was over. Documented limit: a Freebuff turn that pauses longer than 20 seconds mid-task
+counts as two. The report card also shows when only actions were recorded, which covers the day a
+hook could not count prompts.
+
+Freebuff approves each hook entry separately, keyed on event, matcher, command and timeout: a human
+who switched on `PreToolUse` alone would see actions start and never finish. Capri therefore keeps a
+fallback on a started tool as well — 90 seconds while no completion has ever arrived, ten minutes
+once completions do, so a long build is not mistaken for a finished turn. Both cases stay inside the
+same bounded session, and the timer is disarmed by the next event.
+
+**Ticker to the assistant's window.** The floating action line is clickable: `app.js` counts it
+among the overlay's interactive areas, so the click reaches the page instead of passing through, and
+asks the preload's `focusAssistant` capability for the assistant and project carried by the event.
+Main (`src/main/assistant-apps.js`) activates that assistant's own application — `open -a` with a
+fixed name on macOS, `control.windowOp('focus', …)` by project or application name on Windows,
+`wmctrl -a` on Linux — and never types, clicks, resizes or closes anything. The assistant id comes
+from the ticked session, not from the page, and an unknown id returns `{ ok: false }` without
+running a command. When the application cannot be brought forward, the overlay falls back to her
+Files window on the project folder: Main validates that it is a directory (anything else falls back
+to home), opens or navigates the existing window, and reads no file. `tests/assistant-apps.test.js`
+covers the per-platform application names and the macOS activation; `tests/editor-window.test.js`
+covers the fallback, both created and already-open.
+
+**Tests.** `tests/hooks.test.js` covers the adapter through the real bridge, the installer and its
+uninstaller (other hooks kept, backup, idempotence, invalid file refused), the per-application
+acceptance lines, `watching()`, two assistants followed at once with an unwatched one reported as a
+rival, the quiet end of a Freebuff turn with a non-empty report card, and a Codex session ended by
+`Stop` alone. The Codex installer test now points every other assistant's configuration home at an
+empty temporary directory, so it no longer depends on what is installed on the machine running the
+tests, and a completion arriving after the turn closed no longer reopens it.
+`npm test`: 862 tests, 853 passing, 9 skipped, no failure.
+
+## Part A pass (2.9.0): voice, PC care, screen memory, skins, games, media tab and menus
 
 Reviewed in the same source pass, against the 2.9.0 working tree. Everything below is a source-level
 review plus automated tests; no Electron window was opened in this pass, so none of it is a runtime
@@ -427,7 +512,7 @@ and a missing adapter shows a disabled line that says why instead of a checkbox 
 in the window, a visible focus ring and a single tab stop for the ring. Escape follows a fixed
 order — cancel an armed two-press delete, close an open panel, then close the window — which is a
 safety choice, not a data boundary: keyboard use exposes nothing new. `scripts/lang-audit.js` is
-read-only: it counts 2140 localised strings across the tables and call sites, reports per-language
+read-only: it counts 2159 localised strings across the tables and call sites, reports per-language
 gaps, writes no file and exits 0; no interface language was added in this release.
 
 **Verification status.** New automated tests pin these behaviours: `tests/voice-diagnostics.test.js`,

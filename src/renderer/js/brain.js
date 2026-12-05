@@ -3,6 +3,22 @@
 import { linesFor, ASSISTANT_NAMES } from './lines.js';
 import { pick, fmt, duration, basename, rand } from './util.js';
 
+// What each assistant's hooks can tell her. Antigravity has no prompt event; Freebuff only sees
+// tool activity, so neither a prompt nor an end of turn: for those a task starts at its first tool
+// and ends when the tools have been quiet for a while.
+const NO_PROMPT = new Set(['agy', 'freebuff']);
+const NO_STOP = new Set(['freebuff']);
+// Freebuff's hooks only fire around tools: a completed tool, then silence, means the turn is over.
+// If PostToolUse was never switched on in Freebuff, no completion ever arrives: a longer fallback
+// still closes the turn instead of leaving her thinking forever. A tool that is simply long (a
+// build, an install) is not a turn end, so completions raise the silence a tool may keep.
+const QUIET_DONE_MS = 20000;
+const STUCK_TOOL_MS = 90000;
+const SLOW_TOOL_MS = 600000;
+// A completion that arrives after the turn was closed is the tail of that turn (a parallel tool
+// finishing late), not a new one: it must not reopen the task nor say "done" again.
+const CLOSED_GRACE_MS = 60000;
+
 const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const HACKING_TOOLS = new Set(['Bash', 'PowerShell', 'WebFetch', 'WebSearch', 'Agent', 'Task']);
 const WORKING_EVERY = 20; // say something about progress every N tool calls
@@ -22,7 +38,8 @@ export class Brain {
     this.host = host;
     this.mission = mission; // today's log, for her report card (mission.js)
     this.lang = lang;
-    this.assistant = assistant; // 'claude', 'codex', 'agy' or 'opencode': whose events she follows
+    this.assistant = assistant; // 'claude', 'codex', 'agy', 'opencode' or 'freebuff': whose events she follows
+    this.assistants = [assistant]; // every one she follows at once (her menu's ticks); the first is the one she talks about
     this.custom = {};       // what you made her (custom.js): { userName, persona, myLines, memories }
     this.heart = null;      // how she feels (heart.js): her idle lines follow it, Claude's work moves it
     this.bond = null;       // how close you two are (bond.js): a word about it now and then
@@ -41,19 +58,28 @@ export class Brain {
     return linesFor(this.lang, this.assistant);
   }
 
-  // the assistant she watches, as she calls it
+  // an assistant, as she calls it
+  nameOf(id) {
+    return id === 'claude' ? 'Claude' : ASSISTANT_NAMES[id] || 'Claude';
+  }
+
+  // the one she talks about first (her lines, her menu)
   get name() {
-    return this.assistant === 'claude' ? 'Claude' : ASSISTANT_NAMES[this.assistant] || 'Claude';
+    return this.nameOf(this.assistant);
   }
 
   session(evt) {
     const id = evt.session_id || 'default';
+    const source = sourceOf(evt);
     let s = this.sessions.get(id);
     if (!s) {
-      s = { id, project: this.name, taskStart: null, count: 0, files: new Set(), log: [], working: false, waiting: false };
+      s = { id, assistant: source, project: this.nameOf(source), taskStart: null, count: 0, files: new Set(), log: [], working: false, waiting: false };
       this.sessions.set(id, s);
     }
-    if (evt.cwd) s.project = basename(evt.cwd);
+    if (evt.cwd) {
+      s.project = basename(evt.cwd);
+      if (typeof evt.cwd === 'string') s.cwd = evt.cwd; // what a click on the ticker opens
+    }
     if (evt.session_title) s.title = evt.session_title;
     s.seen = Date.now();
     return s;
@@ -79,9 +105,9 @@ export class Brain {
     // the demo's second half (scripts/demo-sequence.js), not a Claude event
     if (evt.hook_event_name === 'CapriShowcase') return this.onShowcase?.();
     if (evt.hook_event_name === 'CapriSatelliteTest') return this.onSatelliteTest?.();
-    // Assistant hooks mark their sessions: only the one she watches counts
-    const source = /^(codex|agy|opencode):/.exec(String(evt.session_id || ''))?.[1] || 'claude';
-    if (!evt.demo && source !== this.assistant) {
+    // Assistant hooks mark their sessions: only the ones she watches count
+    const source = sourceOf(evt);
+    if (!evt.demo && !this.assistants.includes(source)) {
       this.onRival?.(source === 'agy' ? 'gemini' : source);
       return undefined;
     }
@@ -93,6 +119,10 @@ export class Brain {
     }
     const s = this.session(evt);
     const name = evt.hook_event_name;
+    // Freebuff's hooks stop at the tool: no end-of-turn event, so a turn is over once its last
+    // tool has been quiet long enough (see armFinish). A completed tool also opens the task when
+    // Capri started watching mid-turn, and marks the action she was showing as finished.
+    if ((name === 'PostToolUse' || name === 'PostToolUseFailure') && NO_STOP.has(s.assistant)) this.onToolDone(evt, s);
     // these three put her somewhere themselves; anything else just brings her out of hiding
     if (name === 'UserPromptSubmit' || name === 'Stop' || name === 'Notification') this.capri.wake();
     else this.capri.attend();
@@ -140,7 +170,7 @@ export class Brain {
   onPrompt(evt, s) {
     // the window in front when you send a prompt is the one you typed it in: Claude's
     const window = this.capri.windows.fg || null;
-    Object.assign(s, { taskStart: Date.now(), count: 0, files: new Set(), log: [], working: true, window });
+    Object.assign(s, { taskStart: Date.now(), count: 0, files: new Set(), log: [], working: true, window, closedAt: 0 });
     this.tally(evt)?.prompt(s.project);
     this.capri.goToWork(); // perched on the window in front if she can, else her corner
     const prompt = String(evt.prompt || '').replace(/\s+/g, ' ').trim();
@@ -163,6 +193,12 @@ export class Brain {
       return;
     }
     const s = busy.sort((a, b) => b.seen - a.seen)[0];
+    // Freebuff never says it is thinking, only when a tool starts or ends: counting a silence up
+    // there would claim it is still working when the turn is in fact over.
+    if (NO_STOP.has(s.assistant)) {
+      this.thinking = null;
+      return;
+    }
     const quiet = Date.now() - s.seen; // any event from it counts as a sign of life
     if (s.waiting || quiet < THINK_AFTER) {
       // it spoke up again (or it's your turn): whatever it did is on the ticker now
@@ -194,7 +230,18 @@ export class Brain {
   }
 
   onTool(evt, s) {
-    const action = this.describe(evt);
+    // no prompt event to open a task with (Antigravity, Freebuff): its first tool does
+    if (!s.taskStart && NO_PROMPT.has(s.assistant)) {
+      Object.assign(s, { taskStart: Date.now(), count: 0, files: new Set(), log: [], closedAt: 0 });
+      this.tally(evt)?.prompt(s.project); // counted for her report card, which has no prompt to count otherwise
+      this.capri.goToWork();
+    }
+    const action = {
+      ...this.describe(evt),
+      path: s.cwd || null,
+      assistant: s.assistant,
+      project: s.project,
+    };
     s.working = true;
     s.count += 1;
     s.last = action;
@@ -212,6 +259,7 @@ export class Brain {
     this.capri.pulse();
     if (HACKING_TOOLS.has(evt.tool_name)) this.capri.spark(); // red sparks: she's in the system
     this.panel.setTicker(action);
+    if (NO_STOP.has(s.assistant)) this.armTool(s);
     if (this.panel.current?.kind === 'work') this.panel.updateLog(s.log);
     if (s.count % WORKING_EVERY === 0) {
       this.say('work', fmt(pick(this.t.working), { count: s.count }), s, { log: s.log, hold: 4000 });
@@ -329,6 +377,67 @@ export class Brain {
     if (this.panel.current?.reply) this.panel.hide();
   }
 
+  // A tool finished. It does not announce "done" by itself: a Read or a Grep ends in a second while
+  // the turn goes on, so the action line keeps showing what is happening and only the end of the
+  // turn is announced. A completion after that end belongs to the turn just closed, not a new one.
+  onToolDone(evt, s) {
+    s.completed = (s.completed || 0) + 1;
+    if (!s.taskStart && s.closedAt && Date.now() - s.closedAt < CLOSED_GRACE_MS) {
+      if (s.doneTimer) clearTimeout(s.doneTimer);
+      s.doneTimer = 0;
+      return;
+    }
+    if (!s.taskStart) {
+      Object.assign(s, { taskStart: Date.now(), count: 0, files: new Set(), log: [], closedAt: 0 });
+      this.tally(evt)?.prompt(s.project);
+      this.capri.goToWork();
+    }
+    s.working = true;
+    this.armFinish(s);
+  }
+
+  // Freebuff has no Stop hook: the end of a turn is inferred from quiet, on the last tool.
+  // Any new event on the session cancels it; Stop (every other assistant) never arms it.
+  armFinish(s, ms = QUIET_DONE_MS) {
+    if (s.doneTimer) clearTimeout(s.doneTimer);
+    s.doneTimer = 0;
+    if (!NO_STOP.has(s.assistant) || !s.working) return;
+    s.doneTimer = setTimeout(() => this.finishQuiet(s), ms);
+    s.doneTimer?.unref?.();
+  }
+
+  // A tool started. Its completion is what really closes the turn; this is the fallback for a long
+  // tool (once this assistant has ever reported a completion) or for Freebuff's PostToolUse not
+  // being switched on (nothing has ever completed).
+  armTool(s) {
+    this.armFinish(s, s.completed ? SLOW_TOOL_MS : STUCK_TOOL_MS);
+  }
+
+  finishQuiet(s) {
+    s.doneTimer = 0;
+    if (!s.working || this.sessions.get(s.id) !== s) return;
+    s.working = false;
+    const ms = s.taskStart ? Date.now() - s.taskStart : 0;
+    this.mission?.done({ files: s.files.size, ms, project: s.project });
+    this.heart?.event('claudeDone');
+    this.bond?.add('claude', 1);
+    if (!this.busySessions.length) {
+      this.panel.setTicker(null);
+      this.capri.setMode('idle');
+    }
+    const { units } = this.t;
+    const summary = [
+      s.count && plural(s.count, units.action, this.lang),
+      s.files.size && plural(s.files.size, units.file, this.lang),
+      s.taskStart && duration(ms, this.lang),
+    ].filter(Boolean).join(' · ');
+    const line = () => this.say('done', pick(this.t.done), s, { summary, hold: 14000 });
+    if (s.count >= 3 || ms > 20000) this.capri.celebrate({ onSpeak: line });
+    else line();
+    // the next tool opens a new task; a completion arriving right after is still this turn's
+    Object.assign(s, { taskStart: null, count: 0, files: new Set(), log: [], closedAt: Date.now() });
+  }
+
   onStopFailure(evt, s) {
     s.working = false;
     if (!this.busySessions.length) {
@@ -397,15 +506,15 @@ export class Brain {
 
   // What's going on, in plain words, for her chat: so she can answer "what's Claude up to?".
   context() {
-    const assistant = this.name;
     const busy = this.busySessions.sort((a, b) => b.seen - a.seen);
     const now = busy.length
       ? busy.map((s) => {
+        const assistant = this.nameOf(s.assistant);
         const time = s.taskStart ? ` for ${duration(Date.now() - s.taskStart, 'en')}` : '';
         const last = s.last ? `, last: ${s.last.verb} ${s.last.target}` : '';
         return `${assistant} is working on ${s.project}${time} (${plural(s.count, ['action', 'actions'], 'en')} so far${last}).`;
       }).join(' ')
-      : `${assistant} is idle.`;
+      : `${this.name} is idle.`;
     const d = this.mission?.day;
     const today = d ? ` Today: ${d.missions} tasks finished, ${d.actions} actions, ${d.files} files changed, ${d.errors} errors.` : '';
     return now + today;
@@ -416,7 +525,9 @@ export class Brain {
   report() {
     const d = this.mission.day;
     const t = this.t.report;
-    if (!d.missions && !d.prompts) {
+    // actions alone are something to report: an assistant whose hook only says what tool ran
+    // (Freebuff) may have no prompt or finished turn counted yet
+    if (!d.missions && !d.prompts && !d.actions) {
       this.say('idle', pick(t.lines.none), null, { face: 'aside', hold: 6000 });
       return false;
     }
@@ -493,6 +604,9 @@ export class Brain {
 }
 
 // forms: [one, other], or by plural category ({ one, few, many, other }) for languages that need more
+// Which assistant a hook event comes from: its hooks mark the session id with its name.
+const sourceOf = (evt) => /^(codex|agy|opencode|freebuff):/.exec(String(evt.session_id || ''))?.[1] || 'claude';
+
 function plural(n, forms, lang) {
   const word = Array.isArray(forms) ? forms[n === 1 ? 0 : 1] : forms[new Intl.PluralRules(lang).select(n)] || forms.other;
   return `${n} ${word}`;

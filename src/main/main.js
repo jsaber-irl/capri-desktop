@@ -56,6 +56,7 @@ const { actionMenuItems } = require('./action-menu');
 const { moverRefusal } = require('./refusals');
 const { createDataWindow } = require('./data-window');
 const { createEditorWindow } = require('./editor-window');
+const assistantApps = require('./assistant-apps');
 const { createActionJournalWindow } = require('./action-journal-window');
 const { createPrivacyTools } = require('./privacy-tools');
 const { createMusicPlayer } = require('./music-player');
@@ -94,10 +95,12 @@ const { createMusicController, createPlatformAdapters } = require('./music-contr
 const { createBrowserMedia } = require('./browser-media');
 const { createBrowserTabCloser } = require('./browser-tabs');
 const { createTerminal, safeOpenFile, safeOpenPath } = require('./terminal');
-const { ASSISTANTS, assistant } = require('./assistants');
+const { ASSISTANTS, assistant, watching } = require('./assistants');
 const { startDiscordPresence, stopDiscordPresence } = require('./discord-presence');
-const activeAssistant = () => assistant(config.load().assistant); // Claude Code, Codex, Antigravity or OpenCode
-const activeHooks = () => activeAssistant().hooks;
+// Every assistant she follows at once (her menu's ticks); the first is the one she talks about.
+const activeAssistantIds = () => watching(config.load().assistant, config.load().assistants);
+const activeAssistant = () => assistant(activeAssistantIds()[0]); // Claude Code, Codex, Antigravity, OpenCode or Freebuff
+const activeHooks = (id = activeAssistant().id) => assistant(id).hooks;
 const demoSteps = require('../../scripts/demo-sequence');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -1265,6 +1268,7 @@ function rendererConfig() {
     activeSkin: skinsNow().summary(), // { id, name, layers }: the layer images come on demand
     keys: Object.keys(apiKeys || {}),
     assistant: activeAssistant().id,
+    assistants: activeAssistantIds(),
     lang: resolveLang(cfg.lang),
     langSetting: LANGS.includes(cfg.lang) ? cfg.lang : 'auto',
     floorGap: overlayArea().gap,
@@ -1365,11 +1369,13 @@ function rebuildTray() {
 
 // Whether her hooks are in (a read of the assistant's settings file): looked at again after a few
 // seconds, or right away after she installed or removed them herself.
-let hookCache = { at: 0, id: '', value: null };
-function hooksNow(fresh = false) {
-  const id = activeAssistant().id;
-  if (fresh || hookCache.id !== id || Date.now() - hookCache.at > 5000) hookCache = { at: Date.now(), id, value: activeHooks().status() };
-  return hookCache.value;
+const hookCache = new Map(); // assistant id -> { at, value }: each one's file read on its own
+function hooksNow(id = activeAssistant().id, fresh = false) {
+  const hit = hookCache.get(id);
+  if (!fresh && hit && Date.now() - hit.at <= 5000) return hit.value;
+  const value = activeHooks(id).status();
+  hookCache.set(id, { at: Date.now(), value });
+  return value;
 }
 
 function formatTrayDuration(ms, lang) {
@@ -1463,7 +1469,6 @@ function formatTrayReason(tag, detail, lang) {
 function buildTray() {
   if (!tray) return;
   const cfg = config.load();
-  const hookState = hooksNow();
   const watched = activeAssistant();
   const t = Object.fromEntries(Object.entries(TRAY[resolveLang(cfg.lang)]).map(([key, value]) =>
     [key, typeof value === 'string' && watched.id !== 'claude' ? value.replaceAll('Claude Code', watched.name) : value]));
@@ -1609,14 +1614,38 @@ function buildTray() {
     ...(cfg.provider === 'claude' ? [{ type: 'separator' }, { label: `Claude Code: ${cfg.claudeCwd || app.getPath('home')}`, click: pickClaudeFolder }, { label: 'Claude Code permissions', submenu: llm.CLAUDE_MODES.map((mode) => ({ label: mode, type: 'radio', checked: cfg.claudeMode === mode, click: () => updateConfig({ claudeMode: mode }) })) }] : []),
     { label: t.forget, click: forgetChats }, { label: t.apiKey, click: () => sendCommand('setupKey') },
   ];
+  // Several at once: a tick per assistant, and each one's hooks installed (and approved) on their own.
   const watchItems = [
-    ...Object.entries(ASSISTANTS).map(([id, { name }]) => ({ label: name, type: 'radio', checked: cfg.claude && watched.id === id, click: () => { const other = watched.id !== id; updateConfig({ claude: true, assistant: id, ...(other && { linked: false, welcomed: false }) }); if (other) sendCommand('assistantChanged'); } })),
+    ...Object.entries(ASSISTANTS).map(([id, { name }]) => ({
+      label: name, type: 'checkbox', checked: cfg.claude !== false && activeAssistantIds().includes(id),
+      click: (item) => {
+        const next = new Set(activeAssistantIds());
+        if (item.checked) next.add(id); else next.delete(id);
+        const list = [...next];
+        // the first ticked is the one she talks about; ticking a second one changes nothing else
+        const primary = list.includes(watched.id) ? watched.id : list[0];
+        updateConfig({ claude: list.length > 0, assistants: list, assistant: primary || cfg.assistant, linked: false, welcomed: false });
+        if (!cfg.claude || primary !== watched.id) sendCommand('assistantChanged');
+      },
+    })),
     { label: t.watchNone, type: 'radio', checked: !cfg.claude, click: () => updateConfig({ claude: false }) },
   ];
-  const hooksItems = cfg.claude ? [
-    hookState.installed ? { label: t.hooksOnFor ? t.hooksOnFor(watched.name) : t.hooksOn, enabled: false } : { label: t.hooksOffFor ? t.hooksOffFor(watched.name) : t.hooksOff, click: () => runHooks('install') },
-    ...(hookState.installed ? [{ label: t.hooksRemoveFor ? t.hooksRemoveFor(watched.name) : t.hooksRemove, click: () => runHooks('uninstall') }] : []),
-  ] : [];
+  const hooksItems = cfg.claude ? [{
+    label: text3('Hooks…', 'Hooks…', 'Хуки…'),
+    submenu: activeAssistantIds().map((id) => {
+      const name = ASSISTANTS[id].name;
+      const state = hooksNow(id);
+      return {
+        label: name,
+        submenu: [
+          state.installed
+            ? { label: t.hooksOnFor ? t.hooksOnFor(name) : t.hooksOn, enabled: false }
+            : { label: t.hooksOffFor ? t.hooksOffFor(name) : t.hooksOff, click: () => runHooks('install', { id }) },
+          ...(state.installed ? [{ label: t.hooksRemoveFor ? t.hooksRemoveFor(name) : t.hooksRemove, click: () => runHooks('uninstall', { id }) }] : []),
+        ],
+      };
+    }),
+  }] : [];
   const characterItems = [
     { label: t.emotions, type: 'checkbox', checked: cfg.emotions !== false, click: (item) => updateConfig({ emotions: item.checked }) },
     { label: t.life, type: 'checkbox', checked: cfg.life !== false, click: (item) => updateConfig({ life: item.checked }) },
@@ -1879,16 +1908,17 @@ function loginItemOptions() {
 }
 
 // From the tray, she says how it went; from her welcome panel (quiet), the panel does.
-function runHooks(action, { quiet = false } = {}) {
+function runHooks(action, { quiet = false, id = activeAssistant().id } = {}) {
   let outcome;
   try {
-    const result = action === 'install' ? activeHooks().install() : activeHooks().uninstall();
-    outcome = { action, ok: true, file: result.file };
+    const hooks = activeHooks(id);
+    const result = action === 'install' ? hooks.install() : hooks.uninstall();
+    outcome = { action, ok: true, file: result.file, assistant: id };
   } catch (err) {
-    outcome = { action, ok: false, error: err.message };
+    outcome = { action, ok: false, error: err.message, assistant: id };
   }
   if (!quiet) sendCommand('hooks', outcome);
-  hooksNow(true); // (she changed them: look again)
+  hooksNow(id, true); // (she changed them: look again)
   rebuildTray();
   return outcome;
 }
@@ -2326,7 +2356,15 @@ function registerIpc() {
   const trustedOverlay = (event) => Boolean(overlay && !overlay.isDestroyed() && event.sender === overlay.webContents && event.senderFrame === overlay.webContents.mainFrame);
   ipcMain.handle('tools:data-open', (event) => trustedOverlay(event) ? (dataWindow.show(), { ok: true }) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('tools:drawing-open', (event) => trustedOverlay(event) ? (drawWindow.show(), { ok: true }) : { ok: false, error: 'Accès refusé.' });
-  ipcMain.handle('tools:editor-open', (event) => trustedOverlay(event) ? (editorWindow.show(), { ok: true }) : { ok: false, error: 'Accès refusé.' });
+  ipcMain.handle('tools:editor-open', (event, target) => trustedOverlay(event) ? (editorWindow.show(typeof target === 'string' ? target : ''), { ok: true }) : { ok: false, error: 'Accès refusé.' });
+  // Clicking what an assistant is doing brings its own application forward (no typing, no click).
+  ipcMain.handle('assistant:focus', (event, request) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Accès refusé.' };
+    return assistantApps.focus({
+      assistant: String(request?.assistant || ''),
+      project: String(request?.project || '').slice(0, 60),
+    }).catch(() => ({ ok: false }));
+  });
   ipcMain.handle('computer-control:open-from-chat', (event, instruction) => {
     if (!trustedOverlay(event)) return { ok: false, error: 'Accès refusé.' };
     const access = computerControlWindow.capability();

@@ -39,7 +39,7 @@ test('game windows grow while staying within the display work area',()=>{
   class FakeWindow extends EventEmitter{constructor(options){super();this.options=options;this.closed=false;this.webContents={mainFrame:{},send(){}};windows.push(this);}isDestroyed(){return this.closed;}show(){}focus(){}removeMenu(){}loadURL(url){this.url=url;}}
   const games=createGamesWindow({BrowserWindow:FakeWindow,ipcMain,preload:'/game-preload',screen:{getPrimaryDisplay:()=>({workAreaSize:{width:900,height:900}})}});
   games.open('tic-tac-toe');games.open('2048');games.open('rock-paper-scissors');
-  assert.deepEqual(windows.map(({options})=>[options.width,options.height]),[[560,800],[570,760],[540,520]]);
+  assert.deepEqual(windows.map(({options})=>[options.width,options.height]),[[560,800],[570,760],[540,570]]);
 
   const constrained=[];
   class SmallWindow extends FakeWindow{constructor(options){super(options);constrained.push(options);}}

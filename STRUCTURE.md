@@ -29,10 +29,11 @@ capri-desktop/
 ├── build/                  Installer customization
 │   └── mac-update-helper.sh Fixed macOS bundle staging and rollback helper
 ├── docs/                   Screenshots and feature illustrations
-├── hooks/                  Claude Code, Codex, and Antigravity event hooks
+├── hooks/                  Claude Code, Codex, Antigravity, OpenCode and Freebuff hooks
 ├── scripts/                Development, setup, demo, release, and hook-install scripts
 │   ├── create-update-manifest.js  Asset hashing and Ed25519 manifest signing in CI
 │   ├── generate-update-key.js      Offline Ed25519 key-pair generator
+│   ├── install-*-hooks.js          Per-assistant hook installers (Claude Code, Codex, Antigravity, OpenCode, Freebuff)
 │   └── lang-audit.js               Localised strings per file and language (npm run lang:audit)
 ├── src/
 │   ├── main/               Electron Main process and platform/service adapters
@@ -49,6 +50,8 @@ capri-desktop/
 │   │   ├── browser-media.js  Safari/Chrome/Edge/Brave/Vivaldi tab reader for music sites (macOS)
 │   │   ├── browser-tabs.js   Allowlisted tab list and the verified media-tab close
 │   │   ├── config.js        Persistent user configuration
+│   │   ├── assistants.js    The assistants she can watch, their hooks and the watched set
+│   │   ├── assistant-apps.js  Brings an assistant's own application forward from the action line
 │   │   ├── structured-memory.js  Structured local memory store
 │   │   ├── privacy-tools.js Local Markdown import/export, inventory, retention, deletion receipts and purge
 │   │   ├── screen-memory.js One explicit screenshot, its index entry and orphan detection
@@ -96,7 +99,8 @@ capri-desktop/
 │   │   │   ├── chat.js      Chat, intent routing, replies, and action offers
 │   │   │   ├── care.js      PC-care intent parsing and review flows
 │   │   │   ├── breaks.js    Idle-aware health-break reminders
-│   │   │   ├── brain*.js    Provider selection, prompts, and model behavior
+│   │   │   ├── brain.js     Hook events to reactions: sessions, tools, turns and the mission report
+│   │   │   ├── lines.js     Her lines in French, English and Russian, and each assistant's own wording
 │   │   │   ├── hands.js     Window and message actions
 │   │   │   ├── eyes.js      Screen-vision flow
 │   │   │   ├── ears.js      Voice input and conversation flow
@@ -137,6 +141,7 @@ capri-desktop/
 ├── tests/                   Node built-in tests, including privacy, drawing, file editor and game logic/IPC
 ├── package.json             Scripts, dependencies, build targets, packaging
 ├── SECURITY_AUDIT.md        Update-channel threats, protections and limits
+├── HOOKS.md                 Installing, accepting and troubleshooting the hooks of every assistant
 └── README.md                Installation, usage, features, and developer guide
 ```
 
@@ -194,6 +199,23 @@ preload capabilities and presents buttons for actions requiring review. `preload
 those requests to named Main handlers, which delegate to service modules such as `system.js`,
 `devices.js`, `setups.js`, and `unkeep.js`.
 
+### Assistant monitoring
+
+Each supported assistant (Claude Code, Codex, Antigravity, OpenCode, Freebuff) gets one command
+written into its own settings file by `scripts/install-*-hooks.js`, which keeps other hooks, backs up
+an existing file and removes only its own entry. The command posts a trimmed event to the loopback
+bridge (`src/main/bridge.js`, `127.0.0.1:47823`); Main forwards it to the overlay, where
+`renderer/js/brain.js` turns it into her reactions. Hooks observe only: no hook output, no approval,
+no blocking. Every application also keeps its own approval step (Claude Code and Codex `/hooks`,
+Freebuff's **Settings → Hooks**, Antigravity's new conversation, OpenCode's restart), which Capri
+does not and cannot perform.
+
+Sessions carry the assistant that produced them (`codex:`, `agy:`, `opencode:`, `freebuff:`, or none
+for Claude Code); `config.assistants` (validated by `src/main/assistants.js`) lists the ones she
+follows at once, and `brain.js` ignores the rest except for a rival line. Because Freebuff reports
+neither a prompt nor an end of turn, a task opens at its first tool and closes after 45 seconds
+without a completed tool, which is what feeds the local mission log and the report card.
+
 ### Music player and bundled tracks
 
 `src/renderer/music-library.js` is the single allowlisted catalog for the five bundled songs in
@@ -210,14 +232,14 @@ the audio element's `play()` promise resolves; asynchronous audio errors update 
 state without changing the catalog or accepting arbitrary file paths. The player's own document
 remembers the last reader and position in `localStorage` under `capri.music.last` (`version: 1`, a
 sanitised service name, a catalog id only for the local catalog, a bounded position, a timestamp)
-and offers **Reprendre à m:ss** on reopen; anything malformed is ignored, and it never autoplays,
+and offers **Resume at m:ss** on reopen; anything malformed is ignored, and it never autoplays,
 never opens the window and keeps no title, address or path.
 
 The card is a fixed 600×400 window with no resize channel in either direction: it is opened at that
 size, Main exposes no size request, and only dragging its background moves it. The heart and repeat
 buttons are disabled when the current reader cannot honour them — a favourite is Capri's own list,
 so it is limited to bundled/local tracks, and repeat needs a reader that exposes it. Starting Capri
-never opens the card by itself: with **Ouvrir automatiquement le mini lecteur de musique** enabled,
+never opens the card by itself: with **Open the music mini-player automatically** enabled,
 a playing session must be confirmed at startup (and again when a track starts) before it appears.
 
 Web playback is read from the user's own browser instead of a Capri-hosted page.
@@ -239,7 +261,7 @@ address, closes it by its own window/tab position, reads the list again and only
 when the address is gone (two matching tabs are `ambiguous` and nothing is closed); Windows reuses
 the UI-Automation helper on the foreground tab, verifies by re-reading the tab count and asks you to
 bring the tab forward when it is not the frontmost, and Linux or a browser without an adapter
-refuses with the shared sentence. The mini-player exposes it as the header ⊘ button and a **Fermer l'onglet**
+refuses with the shared sentence. The mini-player exposes it as the header ⊘ button and a **Close the tab**
 row action, disabled with the reason when the adapter is missing.
 
 ### Page and document translation
@@ -288,7 +310,7 @@ window can export as JSON through a sender-checked save dialog, and verifies the
 `userData` purge. Native directory and
 confirmation dialogs are owned by the Main process.
 
-`screen-memory.js` is the one store a screenshot can enter, and only from **Capturer** in that
+`screen-memory.js` is the one store a screenshot can enter, and only from **Capture** in that
 window: `data-tools:capture-screen` checks the sender, a native confirmation names the folder and
 the retention, the frame comes from the existing `screen.js` capture with the overlay hidden and the
 same macOS gate, and the JPEG (signature checked, at most 8 MiB) is written under `screen-memory/`
@@ -324,22 +346,22 @@ creates one folder at a time after validating its name. A PDF opens in a page-by
 (pdf.js loaded from the local `node_modules`, its worker on the same `capri://` origin): page
 navigation, a page number field and zoom. Pages can be turned a quarter at a time or removed from
 the copy; `pdf-edit.js` applies those edits with `pdf-lib` and writes the result only through a
-native save dialog (`<name>-modifie.pdf`), leaving the opened file untouched. A button still opens
+native save dialog, leaving the opened file untouched. A button still opens
 the original in its own application. An image opens in an integrated viewer with zoom, quarter-turn rotation and a
-horizontal mirror; **Copie PNG…** renders the result to a PNG copy beside the original through a
+horizontal mirror; **Copy PNG…** renders the result to a PNG copy beside the original through a
 native save dialog, leaving the original untouched. Every file opens and can be edited,
 whatever its type and size: bytes that are UTF-8 text are read as text, anything else one
 character per byte (latin1), so it is written back unchanged; a character that is not one byte
 (0–255) is refused on save rather than changing the file, and a file past 4 MB is flagged as slow
 rather than refused. A binary file opens in a page-by-page hex view (offset, sixteen bytes and
-their ASCII), where each byte is edited in place with two hex digits, and a **Texte** switch
+their ASCII), where each byte is edited in place with two hex digits, and a **Text** switch
 to edit the bytes one character each; a text file has no hex view.
 `renderer/editor.js` draws the sidebar, breadcrumbs, search, list/grid views and inspector, and only
 shows and changes what Main returns. `editor-preload.js` exposes start, list, read, preview, mkdir
 and openExternal beside open, save, save-as and a dirty flag; every handler verifies the calling
 window and main frame. Closing with unsaved changes asks first. The window keeps the title
-**Capri // Fichiers** whatever file is open; the open path is shown in the page's breadcrumbs.
-The window opens from the system tray's **Outils** submenu and from the circular menu's **Outils**
+**Capri // Files** whatever file is open; the open path is shown in the page's breadcrumbs.
+The window opens from the system tray's **Tools** submenu and from the circular menu's **Tools**
 section, and it never contacts an AI provider or the network.
 
 `refusals.js` holds the one sentence each refusal rule shows, in French, English and Russian: the
@@ -389,8 +411,8 @@ current adapter targets the primary display and a single confirmed click per req
 control and its compact preview default to off. A persistent `computerControlPreview` preference
 independently shows or hides the compact preview panel; enabling desktop control opens that panel
 when the preference is on.
-System-tray configuration now lives in six sections — **Capri AI**, **Système**, **Interaction**,
-**Apparence**, **Personnalité**, **Outils** — built by `tray-sections.js` without changing their
+System-tray configuration now lives in six sections — **Capri AI**, **System**, **Interaction**,
+**Appearance**, **Personality**, **Tools** — built by `tray-sections.js` without changing their
 underlying config keys.
 
 `games-window.js` opens independent, work-area-bounded windows for allowlisted game IDs.
@@ -441,7 +463,7 @@ for the user, and Disabled prevents updater requests.
 
 `scripts/create-update-manifest.js` creates and signs release metadata after build artifacts exist.
 `.github/workflows/release.yml` runs tests, builds platform packages, and signs/publishes only from
-the `v2` branch. See [docs/UPDATES.md](docs/UPDATES.md) and [SECURITY_AUDIT.md](SECURITY_AUDIT.md)
+the `v2` branch. See [.project/others/UPDATES.md](.project/others/UPDATES.md) and [SECURITY_AUDIT.md](SECURITY_AUDIT.md)
 for key setup, release steps, and known limits.
 
 ### Gaming Mode
@@ -485,7 +507,7 @@ the fallback once every ten minutes. In the renderer, `ears.js` compares your ow
 utterance and calls `onInterrupted`; a `devicechange` listener and a track ending re-open the
 microphone cleanly and explain it in fr/en/ru. `speech.js` bounds a synthesis start with
 `TTS_START_TIMEOUT_MS` (15 s) and then lets the system voice speak. The preparation window's single
-**Ma voix** screen writes `ttsEngine` through `prepare:voice` and records `voiceFirstDone`, so the
+**My voice** screen writes `ttsEngine` through `prepare:voice` and records `voiceFirstDone`, so the
 question is asked once.
 
 ### Tray menu, the hub and the keyboard
@@ -495,7 +517,7 @@ so the tray is built from named arrays instead of one flat list; `main.js` keeps
 port, mood) first and help, farewell and quit last. `menu-state.js` decides availability:
 `PLATFORM_FEATURES`, `platformAvailable()` and `platformCheckbox()` mean window hands, typing, music
 awareness, rival-tab closing, window listing, macOS permissions, device control and media-tab close
-only appear — or say **Windows uniquement** / **Indisponible sur ce système** — where the adapter
+only appear — or say **Windows only** / **Not available on this system** — where the adapter
 exists. In the renderer, `nav-keys.js` holds the keyboard decisions as pure functions (`stepIndex`,
 `tabTarget`, `escapeAction`, `isActivation`, `focusables`) plus a group walker and two focus guards:
 the hub traps Tab inside its document, moves arrows and Home/End inside a group, activates with
@@ -519,6 +541,12 @@ reactions (`tests/game-commands.test.js`), the media metadata fixtures and click
 (`tests/media-metadata.test.js`, `tests/click-through.test.js`), the six-section tray
 (`tests/tray-menu.test.js`), the keyboard map (`tests/nav-keys.test.js`,
 `tests/hub-keyboard.test.js`) and the language audit (`tests/lang-audit.test.js`).
+`tests/hooks.test.js` (`npm run test:hooks`) drives the real loopback bridge with each assistant's
+hook script, and covers the installers and uninstallers, the acceptance lines per application, the
+watched set, the quiet end of a Freebuff turn and the late completion that must not reopen it.
+`tests/assistant-apps.test.js` covers the application each assistant is brought forward through, and
+`tests/editor-window.test.js` the Files-window fallback. `tests/opencode.test.js` and
+`tests/labels.test.js` cover the plugin and the per-assistant wording.
 
 Useful commands:
 
@@ -528,6 +556,7 @@ npm start
 npm run dev
 npm test
 npm run demo
+npm run test:hooks
 npm run check:llm
 npm run lang:audit
 npm run voices:demo
@@ -541,6 +570,6 @@ npm run dist:linux
 The application's supported UI and dialogue languages are French, English, and Russian. System
 language detection selects among those languages and falls back to English. A configured AI model
 may answer in another language, but that does not mean Capri's interface or local feature messages
-support it. `npm run lang:audit` measures what another language would cost from the sources: 2142
-localised strings today (2092 in dictionaries, 50 inline triples in three files), and no gap left
+support it. `npm run lang:audit` measures what another language would cost from the sources: 2159
+localised strings today (2108 in dictionaries, 51 inline triples in three files), and no gap left
 between French, English and Russian.

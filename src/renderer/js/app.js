@@ -37,6 +37,10 @@ const host = window.host;
 // Her game reaction switch, as of the last configuration she applied (applied by Main as well).
 let gameReactions = true;
 
+// Every assistant she follows at once: the ones her menu ticks, else the one in the config.
+const watchedAssistants = (cfg) => (Array.isArray(cfg.assistants) && cfg.assistants.length ? cfg.assistants : [cfg.assistant]);
+const sameAssistants = (a, b) => a.length === (b || []).length && a.every((id) => b.includes(id));
+
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -157,6 +161,7 @@ async function boot() {
 
   const mission = new Mission();
   const brain = new Brain({ capri, panel, voice, host, mission, lang: config.lang, assistant: config.assistant });
+  brain.assistants = watchedAssistants(config);
   const reminders = new Reminders({ host, list: config.reminders });
   reminders.onDue = (reminder) => {
     devLog('[reminders] app onDue received', { id: reminder.id, text: reminder.text, at: reminder.at });
@@ -350,11 +355,13 @@ async function boot() {
     const onPanel = r && mouse.x >= r.left && mouse.x <= r.right && mouse.y >= r.top && mouse.y <= r.bottom;
     const nr = noticeEl && !noticeEl.hidden ? noticeEl.getBoundingClientRect() : null;
     const onNotice = nr && mouse.x >= nr.left && mouse.x <= nr.right && mouse.y >= nr.top && mouse.y <= nr.bottom;
+    const tr = panel.tickerRect(); // the action she is showing: a click opens its project
+    const onTicker = tr && mouse.x >= tr.left && mouse.x <= tr.right && mouse.y >= tr.top && mouse.y <= tr.bottom;
     const chipHit = onChip();
-    // Keep the biochip's link affordance in CSS so it can use the selected Capri cursor too.
-    document.body.dataset.capriCursorRole = chipHit ? 'link' : '';
+    // Keep the biochip's and the ticker's link affordance in CSS so they can use the selected Capri cursor too.
+    document.body.dataset.capriCursorRole = chipHit || onTicker ? 'link' : '';
     onHer = capri.hit(mouse.x, mouse.y);
-    return setInteractive(Boolean(onPanel || onNotice || onHer || chipHit));
+    return setInteractive(Boolean(onPanel || onNotice || onHer || chipHit || onTicker));
   };
   // Her biochip: her eyes on it follow the pointer over it, and she comes out when you click it
   // (only then, so the pointer passing through that corner doesn't call her back).
@@ -428,6 +435,14 @@ async function boot() {
   });
   window.addEventListener('click', (e) => {
     if (chip.visible && chip.contains(e.clientX, e.clientY, 0)) comeOut();
+    const tr = panel.tickerRect();
+    if (tr && e.clientX >= tr.left && e.clientX <= tr.right && e.clientY >= tr.top && e.clientY <= tr.bottom) {
+      // the assistant's own window on that project, and her Files window only if it has none
+      const action = panel.tickerAction;
+      host.focusAssistant({ assistant: action?.assistant, project: action?.project })
+        .then((result) => { if (!result?.ok) return host.openEditor(action?.path || ''); return undefined; })
+        .catch(() => host.openEditor(action?.path || '').catch(() => {}));
+    }
   });
 
   // wiring
@@ -952,7 +967,8 @@ async function boot() {
     capri.moveWindows = cfg.possessMove !== false;
     capri.restOn = cfg.rest || 'corner';
     applyMotion(cfg.motion);
-    if ((cfg.claude === false && brain.watching) || cfg.assistant !== brain.assistant) {
+    const nextAssistants = watchedAssistants(cfg);
+    if ((cfg.claude === false && brain.watching) || cfg.assistant !== brain.assistant || !sameAssistants(nextAssistants, brain.assistants)) {
       guide.answer(null);
       panel.hide();
       capri.stopPointing();
@@ -966,6 +982,7 @@ async function boot() {
     brain.watching = cfg.claude !== false;
     brain.custom = mine(cfg);
     brain.assistant = cfg.assistant;
+    brain.assistants = nextAssistants;
     panel.labels = linesFor(cfg.lang, cfg.assistant);
     if (cfg.scale !== capri.scale) capri.setScale(cfg.scale);
     if (cfg.lang !== brain.lang) {
@@ -1472,10 +1489,14 @@ async function boot() {
       case 'demoSatellite':
         satelliteTest.run();
         break;
-      case 'hooks':
-        if (cmd.ok) panel.say({ kind: 'info', line: cmd.action === 'install' ? t.hooksOk : t.hooksRemoved, hold: 6000 });
-        else panel.say({ kind: 'error', line: fmt(t.hooksFail, { error: cmd.error }), hold: 9000 });
+      case 'hooks': {
+        // what to do in that very app to accept the hook (Codex needs trusting, Freebuff a switch,
+        // Claude Code a review, Antigravity a new conversation): the lines of the one just changed
+        const who = cmd.assistant ? linesFor(brain.lang, cmd.assistant) : t;
+        if (cmd.ok) panel.say({ kind: 'info', line: cmd.action === 'install' ? who.hooksOk : who.hooksRemoved, hold: 9000 });
+        else panel.say({ kind: 'error', line: fmt(who.hooksFail, { error: cmd.error }), hold: 9000 });
         break;
+      }
       // --dev helpers
       case 'intro': // her intro again, as when she starts (still: as with Windows' animations off)
         panel.hide();

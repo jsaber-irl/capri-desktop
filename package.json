@@ -1,6 +1,6 @@
 {
   "name": "capri-desktop",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "description": "Capri, the Project Capricorn construct, living on your desktop and narrating what Claude Code is doing.",
   "author": {
     "name": "jsaber and contributors",
@@ -21,6 +21,8 @@
     "hooks:agy:uninstall": "node scripts/install-hooks-agy.js --uninstall",
     "hooks:opencode:install": "node scripts/install-opencode-hooks.js",
     "hooks:opencode:uninstall": "node scripts/install-opencode-hooks.js --uninstall",
+    "hooks:freebuff:install": "node scripts/install-freebuff-hooks.js",
+    "hooks:freebuff:uninstall": "node scripts/install-freebuff-hooks.js --uninstall",
     "check:llm": "node scripts/check-llm.js",
     "lang:audit": "node scripts/lang-audit.js",
     "voices:demo": "node scripts/voice-demo.js",

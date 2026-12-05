@@ -61,6 +61,7 @@ const isText = (buffer) => {
 
 function createEditorWindow({ BrowserWindow, ipcMain, dialog, shell = null, app = null, preload, protocolUrl = 'capri://app/src/renderer/editor.html', fsx = fs }) {
   let win = null;
+  let startDir = ''; // the folder asked for while the window is being created
   let currentPath = '';
   let currentBinary = false;
   let dirty = false;
@@ -213,12 +214,24 @@ function createEditorWindow({ BrowserWindow, ipcMain, dialog, shell = null, app 
     }
   };
 
-  const show = () => {
+  // `target` (optional) is a folder to open: from an action line, her project. Anything that is
+  // not an existing directory falls back to the home folder, as before.
+  const show = (target = '') => {
+    let wanted = '';
+    if (typeof target === 'string' && target.trim()) {
+      try {
+        wanted = directory(target.trim());
+      } catch {
+        wanted = '';
+      }
+    }
     if (win && !win.isDestroyed()) {
       win.show();
       win.focus();
+      if (wanted) win.webContents.send('editor:goto', wanted);
       return;
     }
+    startDir = wanted;
     allowClose = false;
     dirty = false;
     win = new BrowserWindow({
@@ -249,11 +262,21 @@ function createEditorWindow({ BrowserWindow, ipcMain, dialog, shell = null, app 
     win.loadURL(protocolUrl);
   };
 
-  // what the window shows when it opens: the home folder, its shortcuts, and the folder's entries
+  // what the window shows when it opens: the folder it was asked for (else the home folder), its
+  // shortcuts, and the folder's entries
   ipcMain.handle('editor:start', (event) => {
     if (!owns(event)) return REFUSED;
     try {
-      return listing(home());
+      let base = home();
+      if (startDir) {
+        try {
+          base = directory(startDir);
+        } catch {
+          base = home();
+        }
+        startDir = '';
+      }
+      return listing(base);
     } catch (error) {
       return { ok: false, error: reason(error) };
     }

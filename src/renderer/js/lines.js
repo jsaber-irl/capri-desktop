@@ -891,7 +891,7 @@ export const LINES = {
         "fichiers modifiés"
       ]
     },
-    "hooksOk": "Hooks installés. Redémarre Claude Code pour que je puisse tout voir.",
+    "hooksOk": "Hooks installés. Ouvre /hooks dans Claude Code et autorise-les (ils ne tournent que dans un dossier de confiance) : je verrai la suite.",
     "hooksRemoved": "Hooks supprimés. Je ne peux plus voir ce que fait Claude.",
     "hooksFail": "Impossible de modifier les hooks : {error}",
     "verbs": {
@@ -990,6 +990,7 @@ export const LINES = {
     "chat": {
       "badge": "AI · LIVE",
       "talk": "Talk to me",
+      "version": "I’m Capri, version {version}.",
       "hello": [
         "Hey, choom. What’s on your mind?",
         "Line’s open. Talk to us.",
@@ -1804,7 +1805,7 @@ export const LINES = {
         "files changed"
       ]
     },
-    "hooksOk": "Hooks installed. Restart Claude Code and I’ll see everything.",
+    "hooksOk": "Hooks installed. Open /hooks in Claude Code and approve them (they only run in a folder you trust), and I’ll see everything.",
     "hooksRemoved": "Hooks removed. I can’t see Claude anymore.",
     "hooksFail": "Couldn’t change the hooks: {error}",
     "verbs": {
@@ -1903,6 +1904,7 @@ export const LINES = {
     "chat": {
       "badge": "ИИ · ЭФИР",
       "talk": "Поговори со мной",
+      "version": "Я Capri, версия {version}.",
       "hello": [
         "Привет, чумба. О чём думаешь?",
         "Линия открыта. Говори с нами.",
@@ -2727,7 +2729,7 @@ export const LINES = {
         "other": "файла изменено"
       }
     },
-    "hooksOk": "Хуки установлены. Перезапусти Claude Code, и я всё увижу.",
+    "hooksOk": "Хуки установлены. Открой /hooks в Claude Code и разреши их (они работают только в доверенной папке) — и я всё увижу.",
     "hooksRemoved": "Хуки удалены. Я больше не вижу Claude.",
     "hooksFail": "Не удалось изменить хуки: {error}",
     "verbs": {
@@ -2752,7 +2754,7 @@ export const LINES = {
     }
   }
 };
-export const ASSISTANT_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode' };
+export const ASSISTANT_NAMES = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', opencode: 'OpenCode', freebuff: 'Freebuff' };
 const OTHERS = {
   codex: {
     name: 'Codex', file: 'hooks.json', dir: '.codex',
@@ -2765,11 +2767,11 @@ const OTHERS = {
       ru: 'Подключиться к Codex? Один клик, потом перезапусти Codex и разреши мои хуки, когда он спросит.',
     },
     after: {
-      en: 'Now restart Codex and trust my hooks when it asks. As soon as it does something, I’ll tell you.',
-      fr: 'Maintenant relance Codex et autorise mes hooks quand il te le demande. Dès qu’il fait quelque chose, je te le dis.',
-      es: 'Ahora reinicia Codex y autoriza mis hooks cuando te lo pida. En cuanto haga algo, te aviso.',
-      pt: 'Agora reinicie o Codex e autorize meus hooks quando ele pedir. Assim que ele fizer algo, eu te aviso.',
-      ru: 'Теперь перезапусти Codex и разреши мои хуки, когда он спросит. Как только он что-то сделает, я скажу.',
+      en: 'Now restart Codex and trust my hooks: open /hooks (or Review hooks in the desktop app) and approve them. As soon as it does something, I’ll tell you.',
+      fr: 'Maintenant relance Codex et autorise mes hooks : ouvre /hooks (ou Review hooks dans l’app) et approuve-les. Dès qu’il fait quelque chose, je te le dis.',
+      es: 'Ahora reinicia Codex y autoriza mis hooks: abre /hooks (o Review hooks en la app) y apruébalos. En cuanto haga algo, te aviso.',
+      pt: 'Agora reinicie o Codex e autorize meus hooks: abra /hooks (ou Review hooks no app) e aprove-os. Assim que ele fizer algo, eu aviso.',
+      ru: 'Теперь перезапусти Codex и разреши мои хуки: открой /hooks (или Review hooks в приложении) и подтверди их. Как только он что-то сделает, я скажу.',
     },
   },
   agy: {
@@ -2782,11 +2784,29 @@ const OTHERS = {
       ru: 'Подключиться к Antigravity? Один клик, потом начни в нём новый разговор.',
     },
     after: {
-      en: 'Now start a new conversation in Antigravity. As soon as it does something, I’ll tell you.',
-      fr: 'Maintenant lance une nouvelle conversation dans Antigravity. Dès qu’il fait quelque chose, je te le dis.',
-      es: 'Ahora empieza una conversación nueva en Antigravity. En cuanto haga algo, te aviso.',
-      pt: 'Agora comece uma conversa nova no Antigravity. Assim que ele fizer algo, eu te aviso.',
-      ru: 'Теперь начни новый разговор в Antigravity. Как только он что-то сделает, я скажу.',
+      en: 'Now start a new conversation in Antigravity: its hooks load when the conversation starts, and it asks nothing else of you. As soon as it does something, I’ll tell you.',
+      fr: 'Maintenant lance une nouvelle conversation dans Antigravity : ses hooks se chargent au début de la conversation, rien d’autre à approuver. Dès qu’il fait quelque chose, je te le dis.',
+      es: 'Ahora empieza una conversación nueva en Antigravity: sus hooks se cargan al empezar la conversación, no hay nada más que aprobar. En cuanto haga algo, te aviso.',
+      pt: 'Agora comece uma conversa nova no Antigravity: os hooks dele carregam quando a conversa começa, não há mais nada para aprovar. Assim que ele fizer algo, eu aviso.',
+      ru: 'Теперь начни новый разговор в Antigravity: его хуки загрузятся с началом разговора, больше ничего подтверждать не нужно. Как только он что-то сделает, я скажу.',
+    },
+  },
+  freebuff: {
+    name: 'Freebuff', file: 'hooks.json', dir: '.agents',
+    // installed, then switched on and approved in Freebuff's own Settings
+    ask: {
+      en: 'Want me to plug into Freebuff? One click, then switch my hooks on in Settings → Hooks.',
+      fr: 'Tu veux que je me branche sur Freebuff ? Un clic, puis active mes hooks dans Réglages → Hooks.',
+      es: '¿Quieres que me conecte a Freebuff? Un clic y luego activa mis hooks en Ajustes → Hooks.',
+      pt: 'Quer que eu me conecte ao Freebuff? Um clique, depois ative meus hooks em Configurações → Hooks.',
+      ru: 'Подключиться к Freebuff? Один клик, затем включи мои хуки в Settings → Hooks.',
+    },
+    after: {
+      en: 'Now switch my hooks on in Freebuff: Settings → Hooks, and approve the command it shows. As soon as it does something, I’ll tell you.',
+      fr: 'Maintenant active mes hooks dans Freebuff : Réglages → Hooks, et autorise la commande qu’il affiche. Dès qu’il fait quelque chose, je te le dis.',
+      es: 'Ahora activa mis hooks en Freebuff: Ajustes → Hooks, y autoriza el comando que muestra. En cuanto haga algo, te aviso.',
+      pt: 'Agora ative meus hooks no Freebuff: Configurações → Hooks, e autorize o comando que ele mostra. Assim que ele fizer algo, eu aviso.',
+      ru: 'Теперь включи мои хуки в Freebuff: Settings → Hooks, и разреши команду, которую он покажет. Как только он что-то сделает, я скажу.',
     },
   },
   opencode: {

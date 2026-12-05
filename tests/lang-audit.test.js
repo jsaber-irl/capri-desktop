@@ -34,6 +34,14 @@ test('the JSON form gives the numbers a first pass needs, and writes nothing', (
   for (const lang of ['fr', 'en', 'ru']) assert.ok(labels.counts[lang] > 100, `${lang}: ${labels.counts[lang]}`);
   // she keeps the tray in every language: the audit is the guard against a key that only one has
   for (const lang of ['fr', 'en', 'ru']) assert.deepEqual(labels.missing[lang], [], `${lang}: no gap in the tray labels`);
+  // ...and the same guard for every table: a line French has and English lacks is a gap in English
+  // too, and a line only one language has is reported instead of disappearing into the counts.
+  for (const table of result.tables) {
+    for (const lang of result.languages) {
+      assert.deepEqual(table.missing[lang], [], `${table.name} ${lang}: no missing line`);
+      assert.deepEqual(table.extra[lang], [], `${table.name} ${lang}: no line of its own`);
+    }
+  }
   assert.ok(result.inline.perFile.length >= 3, 'the files that carry their triple inline');
   // Every language is checked for the number of forms of each plural, not only for the line's name.
   for (const table of result.tables) {

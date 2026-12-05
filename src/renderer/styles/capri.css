@@ -935,6 +935,7 @@ html[data-motion='reduced'] .panel__bar {
   left: 0;
   top: 0;
   z-index: 3;
+  cursor: pointer; /* a click opens the project in her file window */
   filter: drop-shadow(3px 3px 0 var(--violet));
   will-change: transform;
 }

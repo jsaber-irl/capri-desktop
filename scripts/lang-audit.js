@@ -86,6 +86,30 @@ function lineGaps(reference, other, plurals = new Set()) {
   return { missing, forms };
 }
 
+// Every line a table holds, with a plural counted once: the named forms of Russian are one line,
+// not four lines of their own. Used to compare the line sets of the languages both ways.
+function linePaths(value, plurals = new Set(), prefix = '', out = new Set()) {
+  if (plurals.has(prefix)) {
+    if (prefix) out.add(prefix);
+    return out;
+  }
+  if (typeof value === 'string' || typeof value === 'function') {
+    if (prefix) out.add(prefix);
+    return out;
+  }
+  // an array is one line too: several variants in one language, [one, other] in another
+  if (Array.isArray(value)) {
+    if (prefix) out.add(prefix);
+    return out;
+  }
+  if (value && typeof value === 'object') {
+    for (const key of Object.keys(value)) {
+      linePaths(value[key], plurals, prefix ? `${prefix}.${key}` : key, out);
+    }
+  }
+  return out;
+}
+
 // Every leaf of a nested table, keyed by its path, so a missing line is named and not counted away.
 function flatten(value, prefix = '', out = new Map()) {
   if (typeof value === 'string' || typeof value === 'function') {
@@ -152,14 +176,28 @@ async function audit() {
     const counts = Object.fromEntries(LANGS.map((lang) => [lang, table.perLanguage[lang].size]));
     const plurals = new Set();
     for (const lang of LANGS) pluralPaths(table.tree[lang], '', plurals);
+    // Compare sets of lines both ways, so a line that only French has is a gap in English and
+    // Russian too — the old one-way check against English could not see it.
+    const paths = Object.fromEntries(LANGS.map((lang) => [lang, linePaths(table.tree[lang], plurals)]));
+    const reference = new Set([
+      ...paths.en,
+      ...paths.ru,
+      ...(table.required ? paths.fr : []),
+    ]);
     const missing = {};
+    const extra = {};
     const incomplete = {}; // plurals written in fewer forms than the reference
     for (const lang of LANGS) {
-      const gaps = lineGaps(table.tree.en, table.tree[lang], plurals);
-      missing[lang] = gaps.missing;
-      incomplete[lang] = gaps.forms;
+      missing[lang] = [...reference].filter((key) => !paths[lang].has(key));
+      extra[lang] = [...paths[lang]].filter((key) => !reference.has(key));
+      incomplete[lang] = lineGaps(table.tree.en, table.tree[lang], plurals).forms;
     }
-    return { name: table.name, file: table.file, counts, missing, incomplete, required: table.required };
+    if (!table.required) {
+      // French is optional in this table: it may hold fewer lines, and it adds none of its own.
+      missing.fr = [];
+      extra.fr = [];
+    }
+    return { name: table.name, file: table.file, counts, missing, extra, incomplete, required: table.required };
   });
   const inline = inlineCalls();
   const tableTotal = measured.reduce((sum, table) => sum + table.counts.en, 0);
@@ -180,6 +218,8 @@ function report(result) {
       if (table.missing[lang].length) gaps.push(`${lang}: ${table.missing[lang].length} manquante(s)`);
       const few = table.incomplete?.[lang]?.length || 0;
       if (few) gaps.push(`${lang}: ${few} pluriel(s) incomplet(s)`);
+      const more = table.extra?.[lang]?.length || 0;
+      if (more) gaps.push(`${lang}: ${more} en trop`);
     }
     const gap = gaps.join(', ');
     lines.push(`  ${table.name.padEnd(18)}${counts}${gap ? `   (${gap})` : ''}${table.required ? '' : '   [fr optionnel]'}`);
@@ -213,4 +253,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { audit, report, flatten, lineGaps, pluralPaths, formsOf, inlineCalls, TABLES };
+module.exports = { audit, report, flatten, lineGaps, linePaths, pluralPaths, formsOf, inlineCalls, TABLES };

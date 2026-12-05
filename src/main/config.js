@@ -18,7 +18,8 @@ const DEFAULTS = {
   clickThrough: false, // the pointer passes through her window to whatever is under it (not Hologram: she keeps living)
   capriCursor: false, // use Capri's custom cursor assets in her overlay window
   welcomed: false,   // she has introduced herself (her welcome panel)
-  assistant: 'auto', // the coding assistant she watches: 'claude' or 'codex' ('auto': whichever has her hooks)
+  assistant: 'auto', // the coding assistant she watches: 'claude', 'codex', 'agy', 'opencode' or 'freebuff' ('auto': whichever has her hooks)
+  assistants: null,  // every assistant she watches at once: ['claude', 'codex', ...] (null: just `assistant`)
   linked: false,     // a Claude Code event has reached her at least once
   chatModel: null,   // the model she talks with (null: the provider's first one)
   provider: 'ollama', // who answers her chat: a key of llm.js PROVIDERS

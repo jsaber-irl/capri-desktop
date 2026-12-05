@@ -101,7 +101,11 @@ contextBridge.exposeInMainWorld('host', {
   chessGetState: () => ipcRenderer.invoke('chess:getState'),
   openDataTools: () => ipcRenderer.invoke('tools:data-open'),
   openDrawing: () => ipcRenderer.invoke('tools:drawing-open'),
-  openEditor: () => ipcRenderer.invoke('tools:editor-open'),
+  openEditor: (target) => ipcRenderer.invoke('tools:editor-open', String(target || '').slice(0, 1024)),
+  focusAssistant: (request) => ipcRenderer.invoke('assistant:focus', {
+    assistant: String(request?.assistant || ''),
+    project: String(request?.project || '').slice(0, 60),
+  }),
   computerControlOpen: (instruction) => ipcRenderer.invoke('computer-control:open-from-chat', String(instruction || '').slice(0, 240)),
   actionGuardStatus: () => ipcRenderer.invoke('action-guard:status'),
   actionGuardJournal: (limit) => ipcRenderer.invoke('action-guard:journal', Number(limit) || 20),

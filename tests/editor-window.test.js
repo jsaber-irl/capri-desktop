@@ -18,7 +18,8 @@ const LARGE_BYTES = 4 * 1024 * 1024; // past this the window says a file may be 
 class FakeWindow extends EventEmitter {
   constructor() {
     super();
-    this.webContents = { mainFrame: {} };
+    this.sent = [];
+    this.webContents = { mainFrame: {}, send: (channel, value) => this.sent.push([channel, value]) };
     this.destroyed = false;
     this.title = '';
   }
@@ -190,6 +191,30 @@ test('closing with unsaved changes asks first; cancelling keeps the window, acce
   t.editor.close();
   assert.equal(t.editor.isOpen(), false);
   t.cleanup();
+});
+
+test('an action line opens its project: a loaded window navigates, a new one starts there', async (t) => {
+  const t1 = setup();
+  t.after(() => t1.cleanup());
+  const project = path.join(t1.dir, 'project');
+  fs.mkdirSync(project);
+
+  // already open: it goes to the folder without being rebuilt
+  t1.editor.show(project);
+  assert.deepEqual(t1.window().sent.at(-1), ['editor:goto', project]);
+
+  // closed: the next window opens directly on it
+  t1.window().close();
+  t1.editor.show(project);
+  const started = await t1.handlers['editor:start'](t1.event());
+  assert.equal(started.ok, true);
+  assert.equal(started.path, project);
+
+  // anything that is not an existing folder falls back to the home folder
+  t1.window().close();
+  t1.editor.show('/definitely/not/here');
+  const fallback = await t1.handlers['editor:start'](t1.event());
+  assert.equal(fallback.path, t1.dir);
 });
 
 test('lists a folder with every kind of file, and only the shortcuts that exist', async () => {

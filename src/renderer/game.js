@@ -8,6 +8,7 @@ const message = document.getElementById('message');
 const title = document.getElementById('game-title');
 const copy = {
   fr: { ttt: 'Morpion contre Capri', your: 'À toi : X · Capri : O', think: 'Capri réfléchit…', draw: 'Égalité. Nouvelle partie ?', youWin: 'Partie terminée : tu as gagné.', capriWin: 'Partie terminée : Capri a gagné.', blocked: 'Capri réfléchit…', threat: 'Capri réfléchit…', thinking: 'Capri réfléchit…', gameOver: 'Plus de coup possible. Nouvelle partie ?', won2048: '2048 atteint.', canContinue: 'Tu peux continuer.', bigMerge: 'Déplacement effectué.', highTile: 'Déplacement effectué.', restart: 'Nouvelle partie', close: 'Fermer le jeu', keyHelp: 'Flèches ou glissement · Échap ferme cette fenêtre.', c4: 'Puissance 4 contre Capri', c4your: 'À toi : rouge · Capri : jaune', c4help: 'Clique une colonne pour lâcher un jeton · Échap ferme cette fenêtre.',
+    rpsYou: 'Toi', rpsCapri: 'Capri', rpsShaking: 'Pierre… feuille… ciseaux !',
     rock: 'Pierre', paper: 'Feuille', scissors: 'Ciseaux',
     rps: 'Pierre-feuille-ciseaux contre Capri',
     rpsYour: 'Choisis Pierre, Feuille ou Ciseaux. Premier à 3 points.',
@@ -19,6 +20,7 @@ const copy = {
     rpsMatchLoss: 'Match terminé : Capri gagne.',
     rpsStreak: 'Trois points d’affilée !' },
   en: { ttt: 'Tic-tac-toe vs Capri', your: 'Your turn: X · Capri: O', think: 'Capri is thinking…', draw: 'Draw. Start a new game?', youWin: 'Game over: you won.', capriWin: 'Game over: Capri won.', blocked: 'Capri is thinking…', threat: 'Capri is thinking…', thinking: 'Capri is thinking…', gameOver: 'No moves left. Start a new game?', won2048: '2048 reached.', canContinue: 'You can keep playing.', bigMerge: 'Move complete.', highTile: 'Move complete.', restart: 'New game', close: 'Close game', keyHelp: 'Arrow keys or swipe · Escape closes this window.', c4: 'Connect Four vs Capri', c4your: 'Your turn: red · Capri: yellow', c4help: 'Click a column to drop a token · Escape closes this window.',
+    rpsYou: 'You', rpsCapri: 'Capri', rpsShaking: 'Rock… paper… scissors!',
     rock: 'Rock', paper: 'Paper', scissors: 'Scissors',
     rps: 'Rock paper scissors vs Capri',
     rpsYour: 'Pick Rock, Paper or Scissors. First to 3 points.',
@@ -30,6 +32,7 @@ const copy = {
     rpsMatchLoss: 'Match over: Capri wins.',
     rpsStreak: 'Three points in a row!' },
   ru: { ttt: 'Крестики-нолики с Capri', your: 'Твой ход: X · Capri: O', think: 'Capri думает…', draw: 'Ничья. Начать заново?', youWin: 'Игра окончена: ты победил.', capriWin: 'Игра окончена: победила Capri.', blocked: 'Capri думает…', threat: 'Capri думает…', thinking: 'Capri думает…', gameOver: 'Ходов больше нет. Начать заново?', won2048: 'Достигнуто 2048.', canContinue: 'Можно продолжать.', bigMerge: 'Ход завершён.', highTile: 'Ход завершён.', restart: 'Новая игра', close: 'Закрыть игру', keyHelp: 'Стрелки или свайп · Escape закрывает это окно.', c4: 'Четыре в ряд с Capri', c4your: 'Твой ход: красный · Capri: жёлтый', c4help: 'Нажми на столбец, чтобы бросить фишку · Escape закрывает окно.',
+    rpsYou: 'Ты', rpsCapri: 'Capri', rpsShaking: 'Камень… ножницы… бумага!',
     rock: 'Камень', paper: 'Бумага', scissors: 'Ножницы',
     rps: 'Камень-ножницы-бумага с Capri',
     rpsYour: 'Выбери камень, бумагу или ножницы. До трёх очков.',
@@ -50,6 +53,10 @@ let turnId = 0;
 let lastQuip = '';
 let thinkTimer = null;
 let gameClosing = false;
+// Rock paper scissors shakes both hands before showing them: 'idle', then 'shaking', then 'reveal'.
+let rpsPhase = 'idle';
+let rpsShown = { user: null, capri: null };
+const RPS_EMOJI = Object.freeze({ rock: '✊', paper: '✋', scissors: '✌️' });
 const pick = (key) => {
   const choices = Array.isArray(t[key]) ? t[key] : [t[key]];
   const distinct = choices.filter((line) => line && line !== lastQuip);
@@ -100,14 +107,30 @@ function draw() {
   }
   if (id === 'rock-paper-scissors') {
     boardEl.className = 'rps';
+    const shaking = rpsPhase === 'shaking';
+    const last = shaking ? null : state.last;
+    const arena = document.createElement('div');
+    arena.className = `rps-arena${shaking ? ' is-shaking' : ''}`;
+    const versus = document.createElement('span');
+    versus.className = 'rps-vs';
+    versus.setAttribute('aria-hidden', 'true');
+    versus.textContent = 'VS';
+    arena.append(rpsHand('user', t.rpsYou, shaking, last), versus, rpsHand('capri', t.rpsCapri, shaking, last));
+
     const choices = document.createElement('div');
     choices.className = 'rps-choices';
     for (const move of RockPaperScissors.MOVES) {
       const cell = document.createElement('button');
       cell.type = 'button';
       cell.className = `rps-move rps-${move}`;
-      cell.textContent = t[move];
-      cell.disabled = Boolean(state.over);
+      const emoji = document.createElement('span');
+      emoji.className = 'rps-move-emoji';
+      emoji.setAttribute('aria-hidden', 'true');
+      emoji.textContent = RPS_EMOJI[move];
+      const label = document.createElement('span');
+      label.textContent = t[move];
+      cell.append(emoji, label);
+      cell.disabled = Boolean(state.over) || shaking;
       cell.setAttribute('aria-label', t[move]);
       cell.addEventListener('click', () => playRockPaperScissors(move));
       choices.append(cell);
@@ -115,7 +138,7 @@ function draw() {
     const score = document.createElement('p');
     score.className = 'rps-score';
     score.textContent = t.rpsScore(state.score.user, state.score.capri, state.score.draws);
-    boardEl.append(choices, score);
+    boardEl.append(arena, choices, score);
     document.body.classList.remove('is-thinking');
     if (!message.textContent) message.textContent = state.over ? rpsMatchLine(state.over) : t.rpsYour;
     return;
@@ -131,6 +154,26 @@ function draw() {
   document.body.classList.remove('is-thinking');
   if (ended2048) message.textContent = winAnnounced ? `${t.won2048} ${t.gameOver}` : t.gameOver;
   else if (!message.textContent) message.textContent = t.keyHelp;
+}
+
+// One side of the table: a closed fist while the hands shake, then the move that was played.
+// The round's winner is highlighted and the loser dimmed; a draw leaves both as they were.
+function rpsHand(side, who, shaking, last) {
+  const move = shaking ? null : rpsShown[side];
+  const hand = document.createElement('div');
+  hand.className = `rps-hand rps-${side}`;
+  if (last && last.outcome !== 'draw') hand.classList.add(last.outcome === side ? 'is-win' : 'is-lose');
+  if (move) hand.classList.add('is-reveal');
+  const emoji = document.createElement('span');
+  emoji.className = 'rps-emoji';
+  emoji.setAttribute('aria-hidden', 'true');
+  emoji.textContent = shaking ? RPS_EMOJI.rock : move ? RPS_EMOJI[move] : '❔';
+  const label = document.createElement('span');
+  label.className = 'rps-who';
+  label.textContent = who;
+  hand.append(emoji, label);
+  hand.setAttribute('aria-label', move ? `${who}: ${t[move]}` : who);
+  return hand;
 }
 
 function outcomeLine(outcome) {
@@ -221,23 +264,34 @@ const rpsRoundLine = ({ user, capri, outcome }) => outcome === 'user'
   : outcome === 'capri' ? t.rpsLoss(t[user], t[capri]) : t.rpsDraw(t[user], t[capri]);
 const rpsMatchLine = (winner) => (winner === 'user' ? t.rpsMatchWin : t.rpsMatchLoss);
 
-// One click is one round: Capri answers immediately (there is nothing to think about), the
-// point is counted and only a match reaching three points ends the game.
+// One click is one round. Capri answers at once (there is nothing to think about), but both hands
+// shake on the table for a beat before the two moves are shown together; the point is counted then,
+// and only a match reaching three points ends the game.
 function playRockPaperScissors(move) {
-  if (gameClosing || id !== 'rock-paper-scissors' || state.over) return;
+  if (gameClosing || id !== 'rock-paper-scissors' || state.over || rpsPhase === 'shaking') return;
   const round = RockPaperScissors.play(state, move);
   if (!round.outcome) return;
-  state = round.state;
-  const line = rpsRoundLine(round.last);
-  if (state.over) {
-    report(state.over === 'user' ? 'user-win' : 'capri-win');
-    message.textContent = `${line} ${rpsMatchLine(state.over)}`;
-  } else {
-    report(round.outcome === 'user' ? 'round-win' : round.outcome === 'capri' ? 'round-loss' : 'round-draw');
-    if (round.outcome !== 'draw' && round.streak === RockPaperScissors.TARGET) report('streak');
-    message.textContent = line;
-  }
+  rpsShown = { user: move, capri: round.capri };
+  rpsPhase = 'shaking';
+  message.textContent = t.rpsShaking;
   draw();
+  const turn = ++turnId;
+  thinkTimer = setTimeout(() => {
+    thinkTimer = null;
+    if (gameClosing || turn !== turnId || rpsPhase !== 'shaking' || id !== 'rock-paper-scissors') return;
+    state = round.state;
+    rpsPhase = 'reveal';
+    const line = rpsRoundLine(round.last);
+    if (state.over) {
+      report(state.over === 'user' ? 'user-win' : 'capri-win');
+      message.textContent = `${line} ${rpsMatchLine(state.over)}`;
+    } else {
+      report(round.outcome === 'user' ? 'round-win' : round.outcome === 'capri' ? 'round-loss' : 'round-draw');
+      if (round.outcome !== 'draw' && round.streak === RockPaperScissors.TARGET) report('streak');
+      message.textContent = line;
+    }
+    draw();
+  }, 900);
 }
 
 function play2048(direction) {
@@ -279,6 +333,8 @@ function restart() {
   ended2048 = false;
   winAnnounced = false;
   lastQuip = '';
+  rpsPhase = 'idle';
+  rpsShown = { user: null, capri: null };
   state = id === 'tic-tac-toe' ? TicTacToe.fresh()
     : id === 'connect-four' ? ConnectFour.fresh()
       : id === 'rock-paper-scissors' ? RockPaperScissors.fresh()

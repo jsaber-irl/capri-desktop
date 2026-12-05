@@ -739,4 +739,10 @@ export class Panel {
     if (this.el.hidden || this.suspended) return null;
     return this.el.getBoundingClientRect();
   }
+
+  // The ticker's box while it is up, so a click on an action can open its project (app.js).
+  tickerRect() {
+    if (this.tickerEl.hidden || this.suspended) return null;
+    return this.tickerEl.getBoundingClientRect();
+  }
 }

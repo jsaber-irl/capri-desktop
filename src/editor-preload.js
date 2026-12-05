@@ -2,6 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('capriEditor', Object.freeze({
   start: () => ipcRenderer.invoke('editor:start'),
+  goto: (cb) => ipcRenderer.on('editor:goto', (_event, dir) => { if (typeof cb === 'function') cb(String(dir || '')); }),
   list: (dir) => ipcRenderer.invoke('editor:list', dir),
   read: (file) => ipcRenderer.invoke('editor:read', file),
   preview: (file) => ipcRenderer.invoke('editor:preview', file),

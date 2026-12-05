@@ -1129,3 +1129,8 @@ api.start().then((result) => {
   if (!result.ok) return setStatus(result.error || 'Ouverture impossible', true);
   start(result);
 }).catch((error) => setStatus(error?.message || 'Ouverture impossible', true));
+
+// the window is already open and another folder is asked for (an action line in the overlay)
+api.goto?.((dir) => {
+  if (dir && dir !== state.dir) navigate(dir);
+});

@@ -175,7 +175,7 @@ quarantine or alter Gatekeeper/SIP settings and attempts to restore the previous
 app does not initialize. These project signatures do not constitute Apple Developer ID notarization
 or Windows Authenticode signing; Gatekeeper and SmartScreen warnings remain possible. Windows NSIS
 does not have a custom rollback for an interrupted installation. See [SECURITY_AUDIT.md](SECURITY_AUDIT.md)
-for the updater threat model and known limits, and [docs/UPDATES.md](docs/UPDATES.md) for private-key
+for the updater threat model and known limits, and [.project/others/UPDATES.md](.project/others/UPDATES.md) for private-key
 handling and the release procedure.
 
 Data mods remain local JSON data and do not execute code. The mode editor sends only an allowlisted
@@ -265,12 +265,12 @@ upgrade does not silently change an existing user's choice.
   executed actions (`unlimited` removes it); `actionMaxMinutes` caps how long one allowed stretch
   lasts (default 60 minutes, `0` removes it), after which a refusal names the expired session until
   the user resumes; `actionExclusions` lists screen rectangles where a click is refused, drawn from
-  the tray's **Définir une zone d’exclusion…** overlay. `Ctrl+Alt+X` or the
+  the tray's **Set an exclusion zone…** overlay. `Ctrl+Alt+X` or the
   tray's action menu stops a pending plan, the virtual cursor, further clicks and typing until the
   user resumes. Every refusal takes its wording from one table (`src/main/refusals.js`, French,
   English and Russian), so the click gate, the typing path, the window mover and the PC adapters
   never word the same rule differently; a window she cannot take reports why, and a PC action with
-  no adapter on this system is refused by name instead of failing silently. **Voir le journal des actions…** opens a separate sandboxed window that can
+  no adapter on this system is refused by name instead of failing silently. **View the action journal…** opens a separate sandboxed window that can
   read the newest 500 entries and export them through a native save dialog to a JSON file
   (mode 0600) containing only `at`, `kind`, `origin`, `target`, `outcome` and `reason`;
   clearing stays in the tray menu. Each attempted action is appended to
@@ -321,7 +321,7 @@ their components have been installed.
 
 The **Data and privacy** window can inventory local categories, import/export Markdown, delete
 individual entries or categories, configure retention for dated structured-memory entries (globally
-or per category, with an **Aperçu** that only counts the entries a policy would remove before
+or per category, with a **Preview** that only counts the entries a policy would remove before
 anything is deleted), keep a bounded receipt of each deletion, and request a full purge. A receipt
 records only the date, the operation, the category, per-category counts and relative file names
 under Capri's user-data folder — never a stored value, an absolute personal path or a secret. At
@@ -369,6 +369,33 @@ scope.
 Hook installers back up existing configuration before editing it and can remove the installed
 hooks. Hooks are not required for the coding assistant to run.
 
+Each installer writes one command into that assistant's own configuration —
+`~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`, the OpenCode plugin
+directory, or `~/.agents/hooks.json` for Freebuff — keeps the other hooks in the file, writes a
+timestamped backup of an existing file, and removes only its own entry. None of them opens an
+outbound connection: the command posts a trimmed event to `127.0.0.1:47823`, where Capri listens.
+
+Every application keeps its own approval, and Capri never performs it. Claude Code reviews new hooks
+in `/hooks` and only runs them in a folder you have trusted; Codex binds trust to the exact hook
+hash and skips what it has not reviewed; Freebuff keeps a keychain-sealed, hash-bound approval that
+only its own native dialog can write, and its command is plain ASCII so that dialog can show it
+whole; Antigravity loads its hooks when a conversation starts; OpenCode loads its plugin at start-up.
+Until that step the hook is inert, and editing it reopens the review. Several assistants can be
+watched at once; each one's approval, status and settings file are independent, and an event from an
+assistant that is not ticked is only treated as a rival, never as work.
+
+Freebuff's hook carries the event and tool name, and that application has no prompt, permission or
+end-of-turn event to forward. Freebuff approves its two entries (`PreToolUse`, `PostToolUse`)
+separately, so Capri also closes a turn from the fallback when no completion ever arrives: a
+completed tool is quiet for 20 seconds, and a started tool that never reports a completion gets a
+longer 90-second fallback (ten minutes once completions do arrive, so a long build is not mistaken
+for a finished turn). The turn is counted in the local mission log and its sessions are labelled
+`freebuff:` so they cannot be confused with another assistant's. Clicking the action ticker asks
+Main to activate the assistant's own application — `open -a` on macOS, a window focus by name on
+Windows, `wmctrl` on Linux — and falls back to her Files window on the project folder when that
+application cannot be brought forward. It only raises a window: it types nothing, clicks nothing,
+reads no file and makes no request of its own.
+
 ## Permissions
 
 Microphone, screen capture/vision, Accessibility, and Apple Events are separate capabilities and
@@ -390,7 +417,7 @@ an unsigned artifact as a signed release.
 
 Interface languages are measured rather than guessed. `scripts/lang-audit.js`
 (`npm run lang:audit`) is a read-only tool: it counts the localised strings in the tables and call
-sites and reports the gaps between French, English and Russian. It currently reports 2140 strings,
+sites and reports the gaps between French, English and Russian. It currently reports 2159 strings and finds no gap between the three languages; it
 writes nothing to the repository and adds no interface language, so a new language remains a
 deliberate, measured decision.
 

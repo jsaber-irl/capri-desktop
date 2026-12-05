@@ -34,7 +34,7 @@ function createGamesWindow({
     const area = screen?.getPrimaryDisplay?.().workAreaSize || { width: 1280, height: 800 };
     const desired = game === '2048' ? { width: 570, height: 760 }
       : game === 'connect-four' ? { width: 600, height: 760 }
-        : game === 'rock-paper-scissors' ? { width: 540, height: 520 }
+        : game === 'rock-paper-scissors' ? { width: 540, height: 570 }
           : { width: 560, height: 800 };
     const width = Math.min(desired.width, Math.max(1, area.width - 32));
     const height = Math.min(desired.height, Math.max(1, area.height - 48));
