@@ -3,6 +3,8 @@
 // Central selection and dispatch for system media sessions. Adapters expose only sessions that
 // the operating system reports; browser tabs are never inspected through private page APIs.
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const cp = require('node:child_process');
 const { browserKey, mediaCloseCapability } = require('./browser-tabs');
 
@@ -164,14 +166,21 @@ function createMusicController({ platform = process.platform, adapters = createP
       try { return (await adapter.list()).map((row) => normalizeSession(row, adapter.name, platform)); }
       catch (error) { return { adapter: adapter.name, error: error.message }; }
     }));
-    const sessions = results.flat().filter((s) => s && s.id && !s.error);
+    const sessions = results.flat().filter((s) => s.id && !s.error);
     for (const session of sessions) if (session.playing) lastPlaying.set(`${session.adapter}:${session.id}`, now());
+    // The system's own session is the one Control Center shows: when it exists for a player,
+    // the same player must not also arrive through an app-specific reader (two playing rows
+    // would make every command ambiguous).
+    const system = sessions.filter((s) => s.adapter === 'now-playing');
+    const unique = system.length
+      ? sessions.filter((s) => s.adapter === 'now-playing' || s.adapter === 'spotify-web' || !system.some((one) => one.service === s.service && s.mode === 'native'))
+      : sessions;
     // The Web API is the account the listener explicitly connected: when it has an active track,
     // it is the authoritative Spotify session, and the system's duplicate is hidden.
-    const spotifyWeb = sessions.find((s) => s.adapter === 'spotify-web');
+    const spotifyWeb = unique.find((s) => s.adapter === 'spotify-web');
     const visible = spotifyWeb
-      ? sessions.filter((s) => s.service !== 'spotify' || s.adapter === 'spotify-web')
-      : sessions;
+      ? unique.filter((s) => s.service !== 'spotify' || s.adapter === 'spotify-web')
+      : unique;
     lastStatus = visible;
     return { ok: true, platform, sessions: visible.map((s) => ({ ...s })), errors: results.flat().filter((s) => s?.error) };
   }
@@ -420,7 +429,156 @@ function createPlatformAdapters(platform, { execFile = cp.execFile } = {}) {
         return { ok: true };
       },
     };
-    return [spotify, deezer, appleMusic];
+    // macOS publishes every player through MediaRemote, the private framework behind Control
+    // Center's Now Playing. Reading its request object needs no entitlement (the old C
+    // functions do since macOS 15.4), so a short JXA script reads the very state Spotify
+    // feeds Control Center — no account, no token, no Premium — like Windows' GSMTC sessions.
+    const NOW_PLAYING_READ = [
+      'ObjC.import("Foundation");',
+      'function run() {',
+      '  try {',
+      '    const framework = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/MediaRemote.framework/");',
+      '    framework.load;',
+      '    const Request = $.NSClassFromString("MRNowPlayingRequest");',
+      '    if (!Request || Request.isNil()) return JSON.stringify({ available: false });',
+      '    const item = Request.localNowPlayingItem;',
+      '    if (!item || item.isNil()) return JSON.stringify({ available: true, none: true });',
+      '    const info = item.nowPlayingInfo;',
+      '    const path = Request.localNowPlayingPlayerPath;',
+      '    const client = path.isNil() ? null : path.client;',
+      '    const bundle = client && !client.isNil() ? String(ObjC.unwrap(client.bundleIdentifier) || "") : "";',
+      '    const text = (key) => { try { const value = info.valueForKey(key); return value && !value.isNil() ? String(ObjC.unwrap(value)) : ""; } catch (error) { return ""; } };',
+      '    const number = (key) => { try { const value = info.valueForKey(key); return value && !value.isNil() ? Number(ObjC.unwrap(value)) : 0; } catch (error) { return 0; } };',
+      '    const art = () => { try { const value = info.valueForKey("kMRMediaRemoteNowPlayingInfoArtworkData"); return value && !value.isNil() ? String(value.length) + ":" + String(value.hash) : ""; } catch (error) { return ""; } };',
+      '    return JSON.stringify({ available: true, bundle, title: text("kMRMediaRemoteNowPlayingInfoTitle"),',
+      '      artist: text("kMRMediaRemoteNowPlayingInfoArtist"), album: text("kMRMediaRemoteNowPlayingInfoAlbum"),',
+      '      duration: number("kMRMediaRemoteNowPlayingInfoDuration"), elapsed: number("kMRMediaRemoteNowPlayingInfoElapsedTime"),',
+      '      rate: number("kMRMediaRemoteNowPlayingInfoPlaybackRate"), timestamp: number("kMRMediaRemoteNowPlayingInfoTimestamp"),',
+      '      art: art() });',
+      '  } catch (error) { return JSON.stringify({ available: false, reason: String(error) }); }',
+      '}',
+    ].join('\n');
+    const NOW_PLAYING_COMMAND = [
+      'ObjC.import("Foundation");',
+      'function run(argv) {',
+      '  const framework = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/MediaRemote.framework/");',
+      '  framework.load;',
+      '  ObjC.bindFunction("MRMediaRemoteSetElapsedTime", ["void", ["double"]]);',
+      '  ObjC.bindFunction("MRMediaRemoteSendCommand", ["bool", ["int", "id"]]);',
+      '  const action = String(argv[0] || "");',
+      '  if (action === "seek") { $.MRMediaRemoteSetElapsedTime(Number(argv[1]) || 0); return "ok"; }',
+      '  const codes = { play: 0, pause: 1, toggle: 2, next: 4, previous: 5 };',
+      '  const code = codes[action];',
+      '  if (code === undefined) throw new Error("Action indisponible : " + action);',
+      '  $.MRMediaRemoteSendCommand(code, $());',
+      '  return "ok";',
+      '}',
+    ].join('\n');
+    // The artwork arrives as a full-size JPEG (a few hundred kilobytes) and the card is
+    // 600×400: one small copy per track is enough, so it is fetched once, shrunk with sips
+    // and kept until the song changes instead of riding along every read.
+    const NOW_PLAYING_ART = [
+      'ObjC.import("Foundation");',
+      'function run() {',
+      '  try {',
+      '    const framework = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/MediaRemote.framework/");',
+      '    framework.load;',
+      '    const Request = $.NSClassFromString("MRNowPlayingRequest");',
+      '    const item = Request.localNowPlayingItem;',
+      '    if (!item || item.isNil()) return "";',
+      '    const value = item.nowPlayingInfo.valueForKey("kMRMediaRemoteNowPlayingInfoArtworkData");',
+      '    return value && !value.isNil() ? String(ObjC.unwrap(value.base64EncodedStringWithOptions(0))) : "";',
+      '  } catch (error) { return ""; }',
+      '}',
+    ].join('\n');
+    const artworkCache = new Map();
+    async function smallArtwork(key) {
+      if (artworkCache.has(key)) return artworkCache.get(key);
+      if (artworkCache.size > 24) artworkCache.clear();
+      const source = path.join(os.tmpdir(), `capri-art-${process.pid}.bin`);
+      const small = path.join(os.tmpdir(), `capri-art-${process.pid}-small.jpg`);
+      let dataUrl = null;
+      try {
+        const base64 = await execFileAsync(execFile, 'osascript', ['-l', 'JavaScript', '-e', NOW_PLAYING_ART], { timeout: 10000 });
+        if (base64) {
+          fs.writeFileSync(source, Buffer.from(base64, 'base64'));
+          await execFileAsync(execFile, 'sips', ['-Z', '160', '-s', 'format', 'jpeg', '-s', 'formatOptions', '60', source, '--out', small], { timeout: 8000 });
+          const bytes = fs.readFileSync(small);
+          if (bytes.length > 0 && bytes.length <= 96 * 1024) dataUrl = `data:image/jpeg;base64,${bytes.toString('base64')}`;
+        }
+      } catch (error) {
+        dataUrl = null;
+      } finally {
+        try { fs.unlinkSync(source); } catch (error) { /* nothing left to remove */ }
+        try { fs.unlinkSync(small); } catch (error) { /* nothing left to remove */ }
+      }
+      artworkCache.set(key, dataUrl);
+      return dataUrl;
+    }
+    const BROWSER_BUNDLES = /^(com\.google\.Chrome|com\.apple\.Safari|org\.mozilla\.|com\.microsoft\.edgemac|com\.brave\.Browser|com\.vivaldi\.|com\.operasoftware\.)/i;
+    const nowPlaying = {
+      name: 'now-playing',
+      async list() {
+        let raw;
+        try {
+          raw = JSON.parse(await execFileAsync(execFile, 'osascript', ['-l', 'JavaScript', '-e', NOW_PLAYING_READ], { timeout: 8000 }) || '{}');
+        } catch (error) {
+          // Without the framework the tab and app readers still answer: this source only adds
+          // the system's own sessions, it never fails a snapshot.
+          return [];
+        }
+        if (!raw || !raw.available || raw.none || !raw.bundle) return [];
+        // A browser tab is read by its own probe, which knows the service and controls that
+        // page precisely: the system's duplicate of a tab stays hidden here.
+        if (BROWSER_BUNDLES.test(raw.bundle)) return [];
+        const service = /spotify/i.test(raw.bundle) ? 'spotify' : /^com\.apple\.Music$/i.test(raw.bundle) ? 'apple' : /deezer/i.test(raw.bundle) ? 'deezer' : 'unknown';
+        const title = optionalText(raw.title);
+        if (service === 'unknown' || !title) return [];
+        const app = service === 'spotify' ? 'Spotify' : service === 'apple' ? 'Music' : 'Deezer';
+        const seconds = optionalNumber(raw.duration);
+        const duration = seconds !== null && seconds > 0 ? seconds : null;
+        const elapsed = optionalNumber(raw.elapsed);
+        const rate = optionalNumber(raw.rate);
+        const stamp = optionalNumber(raw.timestamp);
+        const playing = rate !== null && rate > 0.01;
+        const now = Date.now();
+        const at = elapsed === null ? null : elapsed + (playing && stamp ? Math.max(0, now - stamp) / 1000 * (rate || 1) : 0);
+        const position = at === null ? null : (duration !== null ? Math.min(at, duration) : at);
+        const signature = String(raw.art || '');
+        const artwork = signature ? await smallArtwork(`${raw.bundle}|${title}|${raw.artist}|${raw.album}|${signature}`) : null;
+        return [{
+          id: `now-playing:${raw.bundle}`, service, app, mode: 'native', status: playing ? 'playing' : 'paused',
+          title, artist: raw.artist, album: raw.album,
+          artwork,
+          duration, position,
+          durationMs: duration === null ? null : Math.round(duration * 1000),
+          positionMs: position === null ? null : Math.round(position * 1000),
+          positionAt: now,
+          canSeek: true, canRepeat: false, canVolume: false,
+        }];
+      },
+      async control(session, action, value) {
+        // The system sends a command to whichever app owns Now Playing: when the sound moved
+        // to another app since the card's snapshot, the command is refused rather than aimed
+        // at the new app.
+        const expected = String(session.id || '').replace(/^now-playing:/, '');
+        let owner = '';
+        try {
+          const current = JSON.parse(await execFileAsync(execFile, 'osascript', ['-l', 'JavaScript', '-e', NOW_PLAYING_READ], { timeout: 8000 }) || '{}');
+          owner = String((current && current.bundle) || '');
+        } catch (error) { owner = ''; }
+        if (!expected || owner !== expected) throw new Error(`Le son en cours ne vient plus de ${session.app || 'ce lecteur'} : Capri n’envoie pas la commande.`);
+        const run = (args) => execFileAsync(execFile, 'osascript', ['-l', 'JavaScript', '-e', NOW_PLAYING_COMMAND, ...args], { timeout: 8000 });
+        if (action === 'seek') {
+          await run(['seek', String(Math.max(0, Math.round(Number(value))))]);
+          return { ok: true };
+        }
+        if (!['play', 'pause', 'toggle', 'next', 'previous'].includes(action)) throw new Error(`Action indisponible : ${action}`);
+        await run([action]);
+        return { ok: true };
+      },
+    };
+    return [spotify, deezer, appleMusic, nowPlaying];
   }
 
   if (platform === 'linux') {

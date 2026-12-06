@@ -1,13 +1,14 @@
 'use strict';
 const { createReactionGate } = require('./game-reactions');
 
-const GAMES = Object.freeze({ 'tic-tac-toe': 'Morpion', 'connect-four': 'Puissance 4', 'rock-paper-scissors': 'Pierre-feuille-ciseaux', '2048': '2048' });
+const GAMES = Object.freeze({ 'tic-tac-toe': 'Morpion', 'connect-four': 'Puissance 4', 'rock-paper-scissors': 'Pierre-feuille-ciseaux', '2048': '2048', pong: 'Pong' });
 
 const REACTIONS = Object.freeze({
   'tic-tac-toe': new Set(['blocked', 'threat', 'draw', 'user-win', 'capri-win']),
   'connect-four': new Set(['threat', 'draw', 'user-win', 'capri-win']),
   'rock-paper-scissors': new Set(['round-win', 'round-loss', 'round-draw', 'streak', 'user-win', 'capri-win']),
   '2048': new Set(['win', 'game-over', 'big-merge', 'high-tile']),
+  pong: new Set(['user-win', 'capri-win']),
 });
 
 // What a chat command may ask a game window to do. The window still owns its board: it applies the
@@ -32,7 +33,8 @@ function createGamesWindow({
     if (current && !current.isDestroyed()) { current.show(); current.focus(); return { ok: true, reused: true }; }
     gate.reset(game); // a window opened again is a new game session for its reactions
     const area = screen?.getPrimaryDisplay?.().workAreaSize || { width: 1280, height: 800 };
-    const desired = game === '2048' ? { width: 570, height: 760 }
+    const desired = game === 'pong' ? { width: 700, height: 580 }
+      : game === '2048' ? { width: 570, height: 760 }
       : game === 'connect-four' ? { width: 600, height: 760 }
         : game === 'rock-paper-scissors' ? { width: 540, height: 570 }
           : { width: 560, height: 800 };

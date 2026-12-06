@@ -66,11 +66,8 @@ const DEFAULTS = {
   musicAware: true,  // she knows what's playing (title and artist, from Windows' media controls)
   musicPlayerAutoOpen: false, // open the music mini-player by itself (at start-up and when a track plays)
   musicPlayerLoop: false,     // repeat the current sound in the mini-player
-  musicPlayerLiked: [],       // sounds liked from the mini-player (local:<id>, spotify:title:artist…)
+  musicPlayerLiked: [],       // sounds liked from the mini-player (local:<id>, title:artist…)
   musicPlayerSize: null,      // { width, height } the size the user gave the mini-player
-  spotifyClientId: '',        // public Client ID of the Spotify developer app (PKCE: never a Client Secret)
-  spotifyTokens: '',          // sealed JSON access/refresh tokens for the connected Spotify account
-  spotifyAccountName: '',     // the Spotify display name shown in the music card
   learn: true,       // she gets to know you and adapts to you (bond.js, kept in bond.json on this PC)
   voiceMode: 'chat', // her voice: 'off', 'chat' (her chat answers) or 'all' (everything she says)
   ttsEngine: 'system', // 'system' (Windows' voices, offline), 'chatterbox' or 'piper' (on this PC, run by her), 'openai', 'elevenlabs', 'fish' or 'custom' (tts.js)

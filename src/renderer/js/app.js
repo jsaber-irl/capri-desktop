@@ -300,6 +300,8 @@ async function boot() {
       'tic-tac-toe:user-win': { face: 'happy', fr: 'Bien joué ! Tu as gagné. Je veux ma revanche !', en: 'Well played! You won. I want a rematch!', ru: 'Отличная игра! Ты победил. Хочу реванш!' },
       'tic-tac-toe:capri-win': { face: 'giggle', fr: 'Hihi, cette fois, c’est moi qui gagne !', en: 'Hehe, I won this time!', ru: 'Хи-хи, в этот раз победила я!' },
       'tic-tac-toe:draw': { face: 'curious', fr: 'Quelle partie serrée ! On en refait une ?', en: 'That was close! Another round?', ru: 'Вот это партия! Ещё раз?' },
+      'pong:user-win': { face: 'happy', fr: 'Bien joué ! Tu m’as battue au pong.', en: 'Well played! You beat me at Pong.', ru: 'Отличная игра! Ты обыграл меня в понг.' },
+      'pong:capri-win': { face: 'giggle', fr: 'Hihi, le pong est à moi cette fois !', en: 'Hehe, Pong is mine this time!', ru: 'Хи-хи, в этот раз понг мой!' },
       'connect-four:threat': { face: 'smug', fr: 'Trois jetons alignés… je vois ta menace !', en: 'Three in a row… I see your threat!', ru: 'Три фишки в ряд… я вижу угрозу!' },
       'connect-four:user-win': { face: 'happy', fr: 'Quatre jetons alignés ! Bien joué, tu m’as battue.', en: 'Four in a row! Well played, you beat me.', ru: 'Четыре в ряд! Молодец, ты победил.' },
       'connect-four:capri-win': { face: 'giggle', fr: 'Quatre jetons d’affilée ! Hihi, cette manche est pour moi.', en: 'Four in a row! Hehe, this round is mine.', ru: 'Четыре в ряд! Хи-хи, этот раунд мой.' },

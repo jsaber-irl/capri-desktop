@@ -366,6 +366,57 @@ h1 {
 .sources__empty { margin: 2px 0 6px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .sources__hint { margin: 12px 0 0; color: #6c7384; font-size: 10px; line-height: 1.55; }
 
+/* Lyrics panel */
+.lyrics {
+  position: absolute;
+  left: 32px;
+  right: 14px;
+  top: 74px;
+  bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(83, 233, 255, .35);
+  border-radius: 22px;
+  background: linear-gradient(160deg, #12141c, #0a0b10 70%);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, .7), inset 0 0 24px rgba(83, 233, 255, .04);
+  z-index: 7;
+  overflow: hidden;
+}
+.lyrics[hidden] { display: none; }
+.lyrics__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(83, 233, 255, .2);
+  color: var(--cyan);
+  font-size: 11.5px;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.lyrics__head button {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--pink-soft);
+  background: rgba(255, 46, 120, .12);
+  font-size: 16px;
+  cursor: pointer;
+}
+.lyrics__note { margin: 0; padding: 10px 14px 0; color: #6c7384; font-size: 11px; line-height: 1.5; }
+.lyrics__body {
+  margin: 0;
+  padding: 10px 14px 16px;
+  color: #e7ecf5;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-y: auto;
+  flex: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .capri__figure, .capri__note { animation: none; }
   .rail__fill, .rail__knob { transition: none; }

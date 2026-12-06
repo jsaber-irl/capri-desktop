@@ -9,7 +9,7 @@
 // phrase, never a pattern.
 (function (root) {
   const LANGS = Object.freeze(['fr', 'en', 'ru']);
-  const GAME_IDS = Object.freeze(['tic-tac-toe', 'connect-four', 'rock-paper-scissors', '2048', 'chess']);
+  const GAME_IDS = Object.freeze(['tic-tac-toe', 'connect-four', 'rock-paper-scissors', '2048', 'pong', 'chess']);
   const ACTIONS = Object.freeze(['start', 'move', 'reset', 'stop']);
   const MAX_PHRASES = 8;   // per game and per action
   const MAX_PHRASE = 60;   // characters, after the spaces are collapsed
@@ -100,6 +100,24 @@
         fr: Object.freeze(['arrête 2048', 'quitte 2048']),
         en: Object.freeze(['stop 2048', 'quit 2048']),
         ru: Object.freeze(['хватит 2048']),
+      }),
+    }),
+    pong: Object.freeze({
+      start: Object.freeze({
+        fr: Object.freeze(['pong', 'joue au pong', 'une partie de pong']),
+        en: Object.freeze(['pong', 'play pong', 'a game of pong']),
+        ru: Object.freeze(['понг', 'сыграем в понг', 'играем в понг']),
+      }),
+      move: Object.freeze({ fr: Object.freeze([]), en: Object.freeze([]), ru: Object.freeze([]) }),
+      reset: Object.freeze({
+        fr: Object.freeze(['recommence le pong', 'nouvelle partie de pong']),
+        en: Object.freeze(['restart pong', 'new pong game']),
+        ru: Object.freeze(['заново понг', 'новая игра в понг']),
+      }),
+      stop: Object.freeze({
+        fr: Object.freeze(['arrête le pong', 'quitte le pong']),
+        en: Object.freeze(['stop pong', 'quit pong']),
+        ru: Object.freeze(['хватит понг', 'закончим понг']),
       }),
     }),
     chess: Object.freeze({

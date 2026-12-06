@@ -881,6 +881,7 @@ export class Chat {
       if (parsed.game === 'chess') return { kind: 'chess' };
       if (parsed.game === 'connect-four') return { kind: 'connect4' };
       if (parsed.game === 'rock-paper-scissors') return { kind: 'rockPaperScissors' };
+      if (parsed.game === 'pong') return { kind: 'pong' };
       return { kind: 'localGame', game: parsed.game };
     }
     return { kind: 'localGameCommand', game: parsed.game, action: parsed.action };
@@ -1309,6 +1310,12 @@ export class Chat {
       const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
       if (!result?.ok) return { line: result?.error || (fr ? 'Je n’ai pas pu ouvrir la table de pierre-feuille-ciseaux.' : ru ? 'Не удалось открыть игру «камень-ножницы-бумага».' : 'I could not open rock paper scissors.'), face: 'aside' };
       return { line: fr ? 'La table est prête. Choisis Pierre, Feuille ou Ciseaux ; premier à trois points.' : ru ? 'Стол готов. Выбери камень, бумагу или ножницы; до трёх очков.' : 'The table is ready. Pick Rock, Paper or Scissors; first to three points.', face: 'smug' };
+    }
+    if (asked.kind === 'pong') {
+      const result = await this.host.openLocalGame?.('pong');
+      const fr = this.brain.lang === 'fr', ru = this.brain.lang === 'ru';
+      if (!result?.ok) return { line: result?.error || (fr ? 'Je n’ai pas pu ouvrir la table de pong.' : ru ? 'Не удалось открыть стол для понга.' : 'I could not open the Pong table.'), face: 'aside' };
+      return { line: fr ? 'La table de pong est prête. Premier à 5 points ; flèches ou pointeur.' : ru ? 'Стол для понга готов. До 5 очков; стрелки или указатель.' : 'The Pong table is ready. First to 5 points; arrow keys or pointer.', face: 'smug' };
     }
     if (asked.kind === 'connect4') {
       const result = await this.host.openLocalGame?.('connect-four');

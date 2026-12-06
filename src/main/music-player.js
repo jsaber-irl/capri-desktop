@@ -24,12 +24,9 @@ function createMusicPlayer({
   // Closing the tab that owns the music: the adapter itself re-reads the tab list before it
   // answers, so a success here means the tab is really gone.
   closeMediaTab = async () => ({ ok: false, status: 'unsupported', reason: 'Fermeture non vérifiable sur ce système.' }),
-  // The account is connected on the service's official page, in the user's browser: Capri never
-  // asks for a password and stores no token. It only reads the player that page then exposes.
-  openAccount = async () => ({ ok: false, error: 'Connexion indisponible.' }),
-  // The Spotify Web API account: connected through PKCE, stored encrypted, and exposed as a media
-  // adapter by main.js. The card only needs its status and the two account actions here.
-  spotify = null,
+  // The words of the sound the card shows: looked up by the main process (no key, no account),
+  // and only the track's own title, artist, album and duration travel.
+  lyrics = null,
   screen = null,
   getPreferences = () => ({ loop: false, liked: [] }),
   setPreferences = () => {},
@@ -222,32 +219,19 @@ function createMusicPlayer({
   ipcMain.handle('music-player:play', (event, request) => owns(event) ? playTrack(request) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('music-player:media', (event, action, context = {}) => owns(event) ? media({ action, ...mediaContext(context) }) : { ok: false, error: 'Accès refusé.' });
   ipcMain.handle('music-player:sessions', (event) => owns(event) ? listMedia() : { ok: false, error: 'Accès refusé.' });
-  ipcMain.handle('music-player:spotify-status', (event) => {
+  ipcMain.handle('music-player:lyrics', async (event, request = {}) => {
     if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
-    try { return spotify?.status?.() || { ok: true, connected: false, accountName: '', error: '' }; }
-    catch (error) { return { ok: false, error: error?.message || 'Spotify est indisponible.' }; }
-  });
-  ipcMain.handle('music-player:spotify-connect', (event) => {
-    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
-    if (!spotify?.connect) return { ok: false, error: 'Spotify est indisponible.' };
-    return spotify.connect();
-  });
-  ipcMain.handle('music-player:spotify-disconnect', (event) => {
-    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
-    try { return spotify?.disconnect?.() || { ok: true }; }
-    catch (error) { return { ok: false, error: error?.message || 'La déconnexion Spotify a échoué.' }; }
-  });
-  ipcMain.handle('music-player:account', async (event, service) => {
-    if (!owns(event)) return { ok: false, error: 'Accès refusé.' };
-    const id = String(service || '');
-    if (id !== 'spotify' && id !== 'deezer') return { ok: false, error: 'Service inconnu.' };
+    if (!lyrics?.lookup) return { ok: false, status: 'unavailable', error: 'Les paroles ne sont pas disponibles.' };
+    const track = request && typeof request === 'object' ? request : {};
     try {
-      const result = await openAccount(id);
-      return result?.ok === true
-        ? { ok: true, service: id }
-        : { ok: false, error: result?.error || 'La page de connexion n’a pas pu être ouverte.' };
+      return await lyrics.lookup({
+        title: String(track.title || '').slice(0, 200),
+        artist: String(track.artist || '').slice(0, 200),
+        album: String(track.album || '').slice(0, 200),
+        duration: Number(track.duration),
+      });
     } catch (error) {
-      return { ok: false, error: error?.message || 'La page de connexion n’a pas pu être ouverte.' };
+      return { ok: false, status: 'unavailable', error: error?.message || 'Les paroles ne sont pas disponibles.' };
     }
   });
   ipcMain.handle('music-player:tab', (event, request) => owns(event) ? tabAction(request) : { ok: false, error: 'Accès refusé.' });

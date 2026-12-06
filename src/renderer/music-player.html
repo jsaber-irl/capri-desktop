@@ -52,11 +52,21 @@
         <span class="ctl__gap" aria-hidden="true"></span>
         <button id="loop" class="ctl ctl--toggle" type="button" aria-label="Lecture en boucle" title="Lecture en boucle" aria-pressed="false">↻</button>
         <button id="heart" class="ctl ctl--heart" type="button" aria-label="Aimer ce son" title="Aimer ce son" aria-pressed="false">♥</button>
+        <button id="lyrics" class="ctl ctl--lyrics" type="button" aria-label="Paroles du son" title="Paroles du son" aria-expanded="false">Aa</button>
       </div>
 
       <p id="notice" class="notice" role="status" aria-live="polite"></p>
 
     </main>
+
+    <section id="lyrics-panel" class="lyrics" hidden aria-label="Paroles">
+      <header class="lyrics__head">
+        <span id="lyrics-title">Paroles</span>
+        <button id="lyrics-close" type="button" aria-label="Fermer les paroles">×</button>
+      </header>
+      <p id="lyrics-note" class="lyrics__note" role="status" aria-live="polite"></p>
+      <pre id="lyrics-body" class="lyrics__body"></pre>
+    </section>
 
     <section id="sources" class="sources" hidden aria-label="Sons disponibles">
       <header class="sources__head">
@@ -69,11 +79,9 @@
       <div class="sources__body">
         <h2>Sons intégrés à Capri</h2>
         <div id="sources-capri" class="sources__list"></div>
-        <h2>Comptes</h2>
-        <div id="sources-accounts" class="sources__list"></div>
         <h2>Lecteurs détectés</h2>
         <div id="sources-external" class="sources__list"></div>
-        <p class="sources__hint">Connecte ton compte Spotify avec l’API : Capri lit la piste en cours, la durée et la progression, et peut avancer, reculer ou répéter. Deezer se connecte dans ton navigateur, et Capri pilote le lecteur détecté. Capri ne voit ni mot de passe ni identifiant ; les jetons Spotify sont conservés chiffrés par le système. Pour Spotify, Deezer et Apple Music, le système ne fournit que la piste en cours : elle peut être contrôlée, pas lancée à la demande. Les onglets de Safari, Chrome, Edge, Brave et Vivaldi sont lus directement : YouTube Music, Spotify, Deezer, SoundCloud, Apple Music et TIDAL, sans ouvrir de fenêtre Capri. L’onglet du navigateur qui joue la piste peut être fermé depuis cette liste, à condition que le système puisse vérifier qu’il a bien disparu : sinon le bouton reste inactif et dit pourquoi.</p>
+        <p class="sources__hint">Spotify se lit sans compte : Capri suit le lecteur du système (Now Playing) et l’onglet du navigateur, sans mot de passe ni jeton. Le système ne fournit que la piste en cours : elle peut être contrôlée, pas lancée à la demande : la carte ne connecte aucun compte et ne demande aucun mot de passe. Les onglets de Safari, Chrome, Edge, Brave et Vivaldi sont lus directement : YouTube Music, Spotify, Deezer, SoundCloud, Apple Music et TIDAL, sans ouvrir de fenêtre Capri. L’onglet du navigateur qui joue la piste peut être fermé depuis cette liste, à condition que le système puisse vérifier qu’il a bien disparu : sinon le bouton reste inactif et dit pourquoi.</p>
       </div>
     </section>
 

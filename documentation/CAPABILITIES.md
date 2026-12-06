@@ -13,7 +13,8 @@ This matrix describes behavior verified in the local application. **Supported** 
 | Confirmed desktop control | Yes | Yes | Partial | Operating-system permission, opt-in, and confirmation per action | Experimental | [src/main/computer-control.js](../src/main/computer-control.js) | [tests/computer-control.test.js](../tests/computer-control.test.js) |
 | Window possession | Yes | Yes | No | macOS Accessibility or Windows API | Partial | [src/main/mover.js](../src/main/mover.js) | [tests/mover.test.js](../tests/mover.test.js) |
 | MPRIS music | No | Limited support | Yes through playerctl | playerctl and desktop session | Partial | [src/main/music-control.js](../src/main/music-control.js) | [tests/music-control.test.js](../tests/music-control.test.js) |
-| Spotify Web API account | Yes | Yes | Yes | Spotify Premium, a Spotify developer app and the loopback redirect URI | Supported | [src/main/spotify-api.js](../src/main/spotify-api.js) | [tests/spotify.test.js](../tests/spotify.test.js) |
+| Lyrics (LRCLIB) | Yes | Yes | Yes | HTTPS to lrclib.net; no key or account | Supported | [src/main/lyrics.js](../src/main/lyrics.js) | [tests/lyrics.test.js](../tests/lyrics.test.js) |
+| System Now Playing (macOS) | No | Yes | No | MediaRemote through a short JXA script | Supported | [src/main/music-control.js](../src/main/music-control.js) | [tests/music-control.test.js](../tests/music-control.test.js) |
 | macOS permissions | No | Yes | No | Microphone, Screen Recording, Accessibility, and Automation | Supported | [src/main/mac-permissions.js](../src/main/mac-permissions.js) | [tests/mac-permissions.test.js](../tests/mac-permissions.test.js) |
 | Local games | Yes | Yes | Yes | Electron | Supported | [src/main/games-window.js](../src/main/games-window.js) | [tests/games.test.js](../tests/games.test.js) |
 | Signed updates | Windows x64 | macOS ARM64/Intel | No documented auto-update | Ed25519 manifest and SHA-512 | Supported for listed targets | [src/main/update-helper.js](../src/main/update-helper.js) | [tests/update-manager.test.js](../tests/update-manager.test.js) |
@@ -21,7 +22,7 @@ This matrix describes behavior verified in the local application. **Supported** 
 | Data-only palette and accessory mods | Yes | Yes | Yes | Local JSON; embedded/relative PNG or optional HTTPS image; appearance permission | Supported | [src/main/data-mods.js](../src/main/data-mods.js) | [tests/data-mods.test.js](../tests/data-mods.test.js) |
 | Capri Remote | No implementation | No implementation | No implementation | Study only; pairing, encryption, relay, and revocation acceptance required | Experimental/Deferred | [CAPRI_REMOTE_DESIGN.md](CAPRI_REMOTE_DESIGN.md) | Security/design review required |
 
-Spotify setup, security, exact-duration behavior and troubleshooting: [SPOTIFY.md](SPOTIFY.md).
+Music sources, the system session and the words of the playing sound: [README](../README.md) and [STRUCTURE](../STRUCTURE.md).
 
 ## Diagnostic workflow
 

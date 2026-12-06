@@ -92,7 +92,7 @@ const vision = require('./screen');
 const control = require('./control');
 const { startMediaWatch } = require('./media');
 const { createMusicController, createPlatformAdapters } = require('./music-control');
-const { createSpotifyApi } = require('./spotify-api');
+const { createLyrics } = require('./lyrics');
 const { createBrowserMedia } = require('./browser-media');
 const { createBrowserTabCloser } = require('./browser-tabs');
 const { createTerminal, safeOpenFile, safeOpenPath } = require('./terminal');
@@ -476,22 +476,12 @@ function rememberMacAutomation(targetId, granted) {
 // The music already playing in the user's own browsers is read (and controlled) from a tab of
 // Safari, Chrome, Edge, Brave or Vivaldi, so no extra Capri window is needed.
 const browserMedia = createBrowserMedia({ platform: process.platform });
-// The account the listener connects in the music card, through the Spotify Web API. It is an
-// adapter like the others: its session appears in the same list, with seek/repeat/volume.
-const spotifyApi = createSpotifyApi({
-  config,
-  updateConfig,
-  flush: () => config.flush(),
-  shell,
-  seal: setup.sealKey,
-  open: setup.openKey,
-});
-const musicControl = createMusicController({ adapters: [spotifyApi, ...createPlatformAdapters(process.platform), browserMedia] });
+const musicControl = createMusicController({ adapters: [...createPlatformAdapters(process.platform), browserMedia] });
 const runMusicCommand = musicControl.command.bind(musicControl);
 musicControl.command = async (request) => {
   const result = await runMusicCommand(request);
   const session = result?.session;
-  if (session?.mode === 'native' && session.adapter !== 'spotify-web' && ['spotify', 'deezer'].includes(session.service)) {
+  if (session?.mode === 'native' && ['spotify', 'deezer'].includes(session.service)) {
     if (result.status === 'permission_required') rememberMacAutomation(session.service, false);
     else if (result.ok) rememberMacAutomation(session.service, true);
   }
@@ -617,6 +607,7 @@ function watchMusicAutoOpen() {
   setTimeout(() => { tick().catch(() => {}); }, 3000);
 }
 
+const lyrics = createLyrics();
 const musicPlayer = createMusicPlayer({
   BrowserWindow,
   ipcMain,
@@ -631,21 +622,7 @@ const musicPlayer = createMusicPlayer({
   tabAction: mediaTabAction,
   // The card asks for one close: the verified media-tab adapter answers, and never another tab.
   closeMediaTab: (request) => browserTabCloser.closeMedia(request),
-  spotify: spotifyApi,
-  // The browser path: the account is connected on the service's own page, and Capri only controls
-  // the player that page exposes. The Spotify API path above keeps its tokens encrypted, never a
-  // password or a Client Secret.
-  openAccount: async (service) => {
-    const urls = { spotify: 'https://open.spotify.com/', deezer: 'https://www.deezer.com/login' };
-    const url = urls[service];
-    if (!url) return { ok: false, error: 'Service inconnu.' };
-    try {
-      await shell.openExternal(url);
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, error: error?.message || 'Le navigateur n’a pas pu être ouvert.' };
-    }
-  },
+  lyrics,
   getPreferences: () => {
     const cfg = config.load();
     return {
@@ -1594,6 +1571,7 @@ function buildTray() {
   const localGames = [
     { label: text3('Échecs','Chess','Шахматы'), click: () => chessWindow.show() },
     { label: text3('Morpion contre Capri','Tic-tac-toe vs Capri','Крестики-нолики с Capri'), click: () => gamesWindow.open('tic-tac-toe') },
+    { label: text3('Pong contre Capri','Pong vs Capri','Понг с Capri'), click: () => gamesWindow.open('pong') },
     { label: text3('Puissance 4 contre Capri','Connect Four vs Capri','Четыре в ряд с Capri'), click: () => gamesWindow.open('connect-four') },
     { label: text3('Pierre-feuille-ciseaux contre Capri','Rock paper scissors vs Capri','Камень-ножницы-бумага с Capri'), click: () => gamesWindow.open('rock-paper-scissors') },
     { label: '2048', click: () => gamesWindow.open('2048') },

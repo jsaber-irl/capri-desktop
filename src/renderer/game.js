@@ -18,7 +18,11 @@ const copy = {
     rpsDraw: (mine, hers) => `${mine} contre ${hers} : égalité, personne ne marque.`,
     rpsMatchWin: 'Match terminé : tu as gagné !',
     rpsMatchLoss: 'Match terminé : Capri gagne.',
-    rpsStreak: 'Trois points d’affilée !' },
+    rpsStreak: 'Trois points d’affilée !',
+    pong: 'Pong contre Capri', pongYour: 'Premier à 5 points · flèches, W/S ou pointeur',
+    pongTable: 'Table de pong', pongServe: 'Capri sert…',
+    pongScore: (you, capri) => `Toi ${you} · Capri ${capri}`,
+    pongUserWin: 'Partie terminée : tu as gagné.', pongCapriWin: 'Partie terminée : Capri a gagné.' },
   en: { ttt: 'Tic-tac-toe vs Capri', your: 'Your turn: X · Capri: O', think: 'Capri is thinking…', draw: 'Draw. Start a new game?', youWin: 'Game over: you won.', capriWin: 'Game over: Capri won.', blocked: 'Capri is thinking…', threat: 'Capri is thinking…', thinking: 'Capri is thinking…', gameOver: 'No moves left. Start a new game?', won2048: '2048 reached.', canContinue: 'You can keep playing.', bigMerge: 'Move complete.', highTile: 'Move complete.', restart: 'New game', close: 'Close game', keyHelp: 'Arrow keys or swipe · Escape closes this window.', c4: 'Connect Four vs Capri', c4your: 'Your turn: red · Capri: yellow', c4help: 'Click a column to drop a token · Escape closes this window.',
     rpsYou: 'You', rpsCapri: 'Capri', rpsShaking: 'Rock… paper… scissors!',
     rock: 'Rock', paper: 'Paper', scissors: 'Scissors',
@@ -30,7 +34,11 @@ const copy = {
     rpsDraw: (mine, hers) => `${mine} against ${hers}: a draw, no point.`,
     rpsMatchWin: 'Match over: you won!',
     rpsMatchLoss: 'Match over: Capri wins.',
-    rpsStreak: 'Three points in a row!' },
+    rpsStreak: 'Three points in a row!',
+    pong: 'Pong vs Capri', pongYour: 'First to 5 points · arrow keys, W/S or pointer',
+    pongTable: 'Pong table', pongServe: 'Capri serves…',
+    pongScore: (you, capri) => `You ${you} · Capri ${capri}`,
+    pongUserWin: 'Game over: you won.', pongCapriWin: 'Game over: Capri won.' },
   ru: { ttt: 'Крестики-нолики с Capri', your: 'Твой ход: X · Capri: O', think: 'Capri думает…', draw: 'Ничья. Начать заново?', youWin: 'Игра окончена: ты победил.', capriWin: 'Игра окончена: победила Capri.', blocked: 'Capri думает…', threat: 'Capri думает…', thinking: 'Capri думает…', gameOver: 'Ходов больше нет. Начать заново?', won2048: 'Достигнуто 2048.', canContinue: 'Можно продолжать.', bigMerge: 'Ход завершён.', highTile: 'Ход завершён.', restart: 'Новая игра', close: 'Закрыть игру', keyHelp: 'Стрелки или свайп · Escape закрывает это окно.', c4: 'Четыре в ряд с Capri', c4your: 'Твой ход: красный · Capri: жёлтый', c4help: 'Нажми на столбец, чтобы бросить фишку · Escape закрывает окно.',
     rpsYou: 'Ты', rpsCapri: 'Capri', rpsShaking: 'Камень… ножницы… бумага!',
     rock: 'Камень', paper: 'Бумага', scissors: 'Ножницы',
@@ -42,7 +50,11 @@ const copy = {
     rpsDraw: (mine, hers) => `${mine} против ${hers}: ничья, без очков.`,
     rpsMatchWin: 'Матч окончен: ты победил!',
     rpsMatchLoss: 'Матч окончен: победила Capri.',
-    rpsStreak: 'Три очка подряд!' },
+    rpsStreak: 'Три очка подряд!',
+    pong: 'Понг с Capri', pongYour: 'До 5 очков · стрелки, W/S или указатель',
+    pongTable: 'Стол для понга', pongServe: 'Capri подаёт…',
+    pongScore: (you, capri) => `Ты ${you} · Capri ${capri}`,
+    pongUserWin: 'Игра окончена: ты победил.', pongCapriWin: 'Игра окончена: победила Capri.' },
 };
 const t = copy[lang];
 let state;
@@ -67,6 +79,9 @@ const pick = (key) => {
 const report = (reaction) => { void window.gameWindow.react(reaction).catch(() => {}); };
 
 function draw() {
+  // Pong draws itself on its own clock: the board is created once, and the frames only move
+  // what is already inside it.
+  if (id === 'pong') { if (!pongCanvas) startPong(); return; }
   boardEl.replaceChildren();
   if (id === 'tic-tac-toe') {
     boardEl.className = 'ttt';
@@ -324,6 +339,89 @@ function play2048(direction) {
   draw();
 }
 
+// Pong: the table is drawn once on a canvas, and a frame loop moves the ball and the paddles.
+// Nothing in a rally touches the DOM, so a long exchange stays smooth.
+let pongState = null;
+let pongCanvas = null;
+let pongFrame = null;
+let pongPointer = null;
+let pongLast = 0;
+const pongKeys = { up: false, down: false };
+
+function drawPong() {
+  const context = pongCanvas?.getContext?.('2d');
+  if (!context || !pongState) return;
+  const { WIDTH, HEIGHT, PADDLE_WIDTH, PADDLE_HEIGHT, BALL_SIZE } = Pong;
+  context.fillStyle = '#0c0d12';
+  context.fillRect(0, 0, WIDTH, HEIGHT);
+  context.strokeStyle = '#53e9ff55';
+  context.lineWidth = 2;
+  context.setLineDash([8, 10]);
+  context.beginPath();
+  context.moveTo(WIDTH / 2, 0);
+  context.lineTo(WIDTH / 2, HEIGHT);
+  context.stroke();
+  context.setLineDash([]);
+  context.fillStyle = '#53e9ff';
+  context.fillRect(14, pongState.user.y - PADDLE_HEIGHT / 2, PADDLE_WIDTH, PADDLE_HEIGHT);
+  context.fillStyle = '#ff2e78';
+  context.fillRect(WIDTH - 14 - PADDLE_WIDTH, pongState.capri.y - PADDLE_HEIGHT / 2, PADDLE_WIDTH, PADDLE_HEIGHT);
+  context.beginPath();
+  context.arc(pongState.ball.x, pongState.ball.y, BALL_SIZE / 2, 0, Math.PI * 2);
+  context.fillStyle = '#f4f7fb';
+  context.fill();
+  context.font = 'bold 22px system-ui, sans-serif';
+  context.textAlign = 'center';
+  context.fillStyle = '#53e9ff';
+  context.fillText(String(pongState.score.user), WIDTH / 2 - 46, 32);
+  context.fillStyle = '#ff2e78';
+  context.fillText(String(pongState.score.capri), WIDTH / 2 + 46, 32);
+}
+
+function pongTick(time) {
+  pongFrame = null;
+  if (id !== 'pong' || gameClosing || !pongState) return;
+  const seconds = pongLast ? (time - pongLast) / 1000 : 0;
+  pongLast = time;
+  pongState = Pong.step(pongState, seconds, { up: pongKeys.up, down: pongKeys.down, target: pongPointer });
+  drawPong();
+  if (pongState.over) {
+    report(pongState.over === 'user' ? 'user-win' : 'capri-win');
+    message.textContent = pongState.over === 'user' ? t.pongUserWin : t.pongCapriWin;
+    return;
+  }
+  message.textContent = pongState.serve > 0 ? t.pongServe : t.pongScore(pongState.score.user, pongState.score.capri);
+  pongFrame = requestAnimationFrame(pongTick);
+}
+
+function startPong() {
+  if (pongFrame) cancelAnimationFrame(pongFrame);
+  pongFrame = null;
+  pongLast = 0;
+  pongPointer = null;
+  pongKeys.up = false;
+  pongKeys.down = false;
+  pongState = Pong.fresh();
+  if (!pongCanvas) {
+    pongCanvas = document.createElement('canvas');
+    pongCanvas.className = 'pong__table';
+    pongCanvas.width = Pong.WIDTH;
+    pongCanvas.height = Pong.HEIGHT;
+    pongCanvas.setAttribute('aria-label', t.pongTable);
+    pongCanvas.addEventListener('pointermove', (event) => {
+      const box = pongCanvas.getBoundingClientRect();
+      if (!box.height) return;
+      pongPointer = ((event.clientY - box.top) / box.height) * Pong.HEIGHT;
+    });
+    pongCanvas.addEventListener('pointerleave', () => { pongPointer = null; });
+  }
+  boardEl.replaceChildren(pongCanvas);
+  boardEl.className = 'pong';
+  drawPong();
+  message.textContent = t.pongYour;
+  pongFrame = requestAnimationFrame(pongTick);
+}
+
 function restart() {
   turnId += 1;
   clearTimeout(thinkTimer);
@@ -335,6 +433,7 @@ function restart() {
   lastQuip = '';
   rpsPhase = 'idle';
   rpsShown = { user: null, capri: null };
+  if (id === 'pong') { pongCanvas = null; startPong(); return; }
   state = id === 'tic-tac-toe' ? TicTacToe.fresh()
     : id === 'connect-four' ? ConnectFour.fresh()
       : id === 'rock-paper-scissors' ? RockPaperScissors.fresh()
@@ -348,10 +447,14 @@ function closeGame() {
   turnId += 1;
   clearTimeout(thinkTimer);
   thinkTimer = null;
+  if (pongFrame) cancelAnimationFrame(pongFrame);
+  pongFrame = null;
+  pongState = null;
+  pongCanvas = null;
   window.gameWindow.close();
 }
 
-title.textContent = id === 'tic-tac-toe' ? t.ttt : id === 'connect-four' ? t.c4 : id === 'rock-paper-scissors' ? t.rps : '2048';
+title.textContent = id === 'tic-tac-toe' ? t.ttt : id === 'connect-four' ? t.c4 : id === 'rock-paper-scissors' ? t.rps : id === 'pong' ? t.pong : '2048';
 document.documentElement.lang = lang;
 document.getElementById('restart').textContent = t.restart;
 document.getElementById('close').setAttribute('aria-label', t.close);
@@ -359,11 +462,20 @@ document.getElementById('close').addEventListener('click', closeGame);
 document.getElementById('restart').addEventListener('click', restart);
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') { closeGame(); return; }
+  if (id === 'pong') {
+    if (event.key === 'ArrowUp' || event.key === 'w' || event.key === 'W') { pongKeys.up = true; event.preventDefault(); return; }
+    if (event.key === 'ArrowDown' || event.key === 's' || event.key === 'S') { pongKeys.down = true; event.preventDefault(); }
+    return;
+  }
   if (id !== '2048' || event.repeat) return;
   const direction = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[event.key];
   if (!direction) return;
   event.preventDefault();
   play2048(direction);
+});
+window.addEventListener('keyup', (event) => {
+  if (event.key === 'ArrowUp' || event.key === 'w' || event.key === 'W') pongKeys.up = false;
+  if (event.key === 'ArrowDown' || event.key === 's' || event.key === 'S') pongKeys.down = false;
 });
 let touchX = 0;
 let touchY = 0;
@@ -403,5 +515,7 @@ window.addEventListener('pagehide', () => {
   turnId += 1;
   clearTimeout(thinkTimer);
   thinkTimer = null;
+  if (pongFrame) cancelAnimationFrame(pongFrame);
+  pongFrame = null;
 });
 restart();

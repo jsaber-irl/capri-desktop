@@ -95,9 +95,10 @@ the feature off unless needed.
 Chess history is held in the in-memory game service and sent to the trusted chess renderer; browsing
 old positions is read-only and does not issue a move command. The existing chess opponent may send
 the current FEN position to Lichess Cloud Eval over HTTPS for a move suggestion, then uses local
-search when the service is unavailable. Tic-tac-toe, Connect Four, rock paper scissors and 2048
+search when the service is unavailable. Tic-tac-toe, Connect Four, rock paper scissors, 2048 and Pong
 logic runs locally in their own renderer, without monitoring other applications or contacting a game
-service. Connect Four
+service. Pong draws its table on a canvas; chat and a call can only open, reset or stop it, and the
+ball, the paddles and the score never leave that window. Connect Four
 also accepts a column asked in chat or during a call: the request must come from the trusted
 overlay, is bounded to 1–7, and reaches only the open Connect Four window through sender-checked
 preload IPC. That window stays the owner of the grid and reports whether it applied the move; a
@@ -129,15 +130,13 @@ seconds while playing; a malformed, foreign or stale record is ignored rather th
 autoplays nothing, never opens the window, and falls back to the local catalog only. Clearing
 Capri's site data or its user-data folder removes it.
 
-A Spotify Premium account is an optional Web API reader. Authorization uses the Authorization Code
-flow with PKCE and a loopback redirect; there is no Client Secret because the desktop application is
-a public client. The access and refresh tokens are sealed with Electron `safeStorage` before they are
-written to configuration, and only Main unseals them for a request. The Client ID is public
-configuration; the display name of the connected account is stored as plain text. The renderer
-receives connection status, the account name and normalised track metadata, never a token. Seek uses
-the same bounded position command as the other readers, and `Disconnect` clears the sealed tokens and
-the account name locally. A failed or expired authorization is reported instead of retried with a
-stored secret.
+The Spotify Web API account was removed: there is no sign-in, no PKCE flow, no sealed token, no
+Client ID and no play control from an account. The mini-player reads a desktop player through the
+system's own Now Playing session (MediaRemote, the state Control Center shows): only the player's
+bundle identifier, title, artist, album, duration, position, rate and a tiny artwork signature are
+read, the full artwork is fetched once per track and shrunk with `sips`, and a command re-reads the
+session first so it is refused when another app took the sound. Nothing is written: no account name,
+no token and no artwork beyond that per-track JPEG.
 
 Web players are read from the user's own browser, not through a Capri-hosted page. On macOS,
 `browser-media.js` asks Safari, Chrome, Edge, Brave and Vivaldi (AppleScript, macOS Automation

@@ -151,7 +151,7 @@ test('macOS Apple Music adapter reports the playing track and never addresses a 
   const controller = createMusicController({ platform: 'darwin', adapters: createPlatformAdapters('darwin', { execFile }) });
   const closed = await controller.list();
   assert.equal(closed.sessions.length, 0);
-  assert.equal(calls.filter(([file]) => file === 'osascript').length, 0, 'a closed Music app receives no Apple Event');
+  assert.equal(calls.filter(([file, args]) => file === 'osascript' && args.some((arg) => String(arg).includes('tell application "Music"'))).length, 0, 'a closed Music app receives no Apple Event');
 
   open = true;
   const current = await controller.command({ action: 'current', service: 'apple' });
@@ -272,4 +272,101 @@ test('Windows GSMTC adapter scopes commands to the selected system session id', 
   assert.equal(result.ok, true);
   const actionCall = calls.find(([, args]) => args.includes('pause'));
   assert.ok(actionCall[1].includes('Spotify.exe'));
+});
+
+test('macOS reads the system Now Playing session without a Spotify account', async () => {
+  const calls = [];
+  const stamp = Date.now() - 2000;
+  const payload = JSON.stringify({ available: true, bundle: 'com.spotify.client', title: 'Track N', artist: 'Artist N', album: 'Album N', duration: 240, elapsed: 30, rate: 1, timestamp: stamp, artwork: '' });
+  const execFile = (file, args, _options, callback) => {
+    calls.push([file, args]);
+    if (file === 'pgrep') return callback(Object.assign(new Error('none'), { code: 1 }), '', '');
+    if (file === 'osascript' && args.includes('-l')) return callback(null, payload, '');
+    callback(null, '', '');
+  };
+  const controller = createMusicController({ platform: 'darwin', adapters: createPlatformAdapters('darwin', { execFile }) });
+  const current = await controller.command({ action: 'current', service: 'spotify' });
+  assert.equal(current.ok, true);
+  assert.equal(current.session.adapter, 'now-playing');
+  assert.equal(current.session.title, 'Track N');
+  assert.equal(current.session.album, 'Album N');
+  assert.equal(current.session.status, 'playing');
+  assert.equal(current.session.duration, 240);
+  assert.ok(current.session.position >= 32 && current.session.position <= 33, 'the system clock is projected forward from its own timestamp');
+  assert.equal(current.session.canSeek, true);
+  assert.equal((await controller.command({ action: 'next', service: 'spotify' })).ok, true);
+  assert.ok(calls.some(([file, args]) => file === 'osascript' && args.includes('next')), 'a system command reaches MediaRemote');
+});
+
+test('a browser tab is left to its own probe, not duplicated by the system session', async () => {
+  const payload = JSON.stringify({ available: true, bundle: 'com.google.Chrome', title: 'Tab song', artist: '', album: '', duration: 200, elapsed: 10, rate: 1, timestamp: Date.now(), artwork: '' });
+  const execFile = (file, args, _options, callback) => {
+    if (file === 'pgrep') return callback(Object.assign(new Error('none'), { code: 1 }), '', '');
+    if (file === 'osascript' && args.includes('-l')) return callback(null, payload, '');
+    callback(null, '', '');
+  };
+  const controller = createMusicController({ platform: 'darwin', adapters: createPlatformAdapters('darwin', { execFile }) });
+  const snapshot = await controller.list();
+  assert.equal(snapshot.sessions.length, 0);
+});
+
+test('the system session hides an app-specific duplicate of the same player', async () => {
+  const payload = JSON.stringify({ available: true, bundle: 'com.spotify.client', title: 'Track S', artist: 'A', album: 'B', duration: 200, elapsed: 10, rate: 1, timestamp: Date.now(), artwork: '' });
+  const execFile = (file, args, _options, callback) => {
+    if (file === 'pgrep') {
+      if (args.includes('Spotify')) return callback(null, '42', '');
+      return callback(Object.assign(new Error('none'), { code: 1 }), '', '');
+    }
+    if (file === 'osascript' && args.includes('-l')) return callback(null, payload, '');
+    if (file === 'osascript' && args.includes('tell application "Spotify" to (player state as text) & "¦" & (name of current track) & "¦" & (artist of current track) & "¦" & (album of current track) & "¦" & (sound volume as text) & "¦" & (duration of current track) & "¦" & (player position as text)')) {
+      return callback(null, 'playing¦Track S¦A¦B¦50¦200¦10', '');
+    }
+    callback(null, '', '');
+  };
+  const controller = createMusicController({ platform: 'darwin', adapters: createPlatformAdapters('darwin', { execFile }) });
+  const snapshot = await controller.list();
+  const spotify = snapshot.sessions.filter((s) => s.service === 'spotify');
+  assert.equal(spotify.length, 1);
+  assert.equal(spotify[0].adapter, 'now-playing');
+});
+
+test('a system command is refused when another app took the sound', async () => {
+  const calls = [];
+  const read = (bundle) => JSON.stringify({ available: true, bundle, title: 'Track G', artist: 'A', album: 'B', duration: 200, elapsed: 10, rate: 1, timestamp: Date.now(), artwork: '' });
+  let reads = 0;
+  const execFile = (file, args, _options, callback) => {
+    calls.push([file, args]);
+    if (file === 'pgrep') return callback(Object.assign(new Error('none'), { code: 1 }), '', '');
+    if (file === 'osascript' && args.includes('-l')) return callback(null, read(++reads === 1 ? 'com.spotify.client' : 'com.apple.Music'), '');
+    callback(null, '', '');
+  };
+  const controller = createMusicController({ platform: 'darwin', adapters: createPlatformAdapters('darwin', { execFile }) });
+  const result = await controller.command({ action: 'pause', service: 'spotify' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /ne vient plus de/u);
+  assert.equal(calls.filter(([file, args]) => file === 'osascript' && args.includes('pause')).length, 0, 'no command reaches the other app');
+});
+
+test('the system artwork is shrunk once per track instead of every read', async () => {
+  const calls = [];
+  const payload = JSON.stringify({ available: true, bundle: 'com.spotify.client', title: 'Track A', artist: 'A', album: 'B', duration: 200, elapsed: 10, rate: 1, timestamp: Date.now(), art: '123:456' });
+  const execFile = (file, args, _options, callback) => {
+    calls.push([file, args]);
+    if (file === 'pgrep') return callback(Object.assign(new Error('none'), { code: 1 }), '', '');
+    if (file === 'osascript' && args.includes('-l')) {
+      if (String(args[3] || '').includes('base64EncodedStringWithOptions')) return callback(null, Buffer.from('fake-art').toString('base64'), '');
+      return callback(null, payload, '');
+    }
+    if (file === 'sips') {
+      require('node:fs').writeFileSync(args[args.indexOf('--out') + 1], Buffer.from('small'));
+      return callback(null, '', '');
+    }
+    callback(null, '', '');
+  };
+  const controller = createMusicController({ platform: 'darwin', adapters: createPlatformAdapters('darwin', { execFile }) });
+  const first = await controller.list();
+  assert.equal(first.sessions[0].artwork, `data:image/jpeg;base64,${Buffer.from('small').toString('base64')}`);
+  await controller.list();
+  assert.equal(calls.filter(([file]) => file === 'sips').length, 1, 'one shrink per track, not one per read');
+  assert.equal(calls.filter(([file, args]) => file === 'osascript' && args.includes('-l') && String(args[3] || '').includes('base64EncodedStringWithOptions')).length, 1, 'the full artwork is fetched once');
 });

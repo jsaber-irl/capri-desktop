@@ -300,20 +300,26 @@ seconds while playing and once when playback pauses, never on every `timeupdate`
 nothing, opens no window, and holds no title, address or path, so the offered resume is a
 convenience over a validated local record rather than an instruction from the page.
 
-**Spotify Web API account.** The optional Spotify reader was reviewed at source level. It uses the
-Authorization Code flow with PKCE (`spotify-api.js`): a random verifier and challenge, a state value
-checked on the loopback callback, no Client Secret, and the fixed `127.0.0.1` redirect. The access
-and refresh tokens are sealed by Main with `safeStorage` and never cross to the renderer; the
-renderer receives connection status, the account name and bounded track metadata. The previous
-persistence bug was that `openKey` was not exported from `setup.js`, so a stored token could not be
-unsealed after a restart; the export is now present and covered by `tests/spotify.test.js`. Player
-reads normalise `progress_ms` and `duration_ms` to finite, non-negative values bounded to 24 hours,
-keep a `positionAt` timestamp for display interpolation, and accept a seek only as a bounded
-position. Rotating or revoking the refresh token is reported as a disconnected account, not retried
-with another credential. Residual risk: a compromised local account can read the encrypted token if
-it can also use the operating system's key store, and the Web API remains a remote service that sees
-the account's playback metadata. The OAuth exchange and refresh path were tested with local fakes and
-a loopback callback; no live Spotify account was connected in this pass.
+**Spotify account removed (2.9.4).** The optional Spotify Web API account, its PKCE flow, its
+sealed tokens, its loopback redirect and its `documentation/SPOTIFY.md` were removed at source
+level: `spotify-api.js`, its IPC handlers, its preload bridge, its Accounts row and its tests are
+gone, and `config.js` no longer keeps `spotifyClientId`, `spotifyTokens` or `spotifyAccountName`.
+A stored config with those keys still loads: an unknown key is ignored, and the UI no longer reads
+it. The card now reads desktop players through macOS's own Now Playing session (MediaRemote, the
+state Control Center shows). The request object is read from a short JXA script; the old C
+functions are refused without an entitlement since macOS 15.4, so they are not used. Only the
+player's bundle identifier, title, artist, album, duration, position, rate and a tiny artwork
+signature are read; the full artwork is fetched once per track and shrunk with `sips`. A command
+re-reads the session first and is refused when another app took the sound, so it never lands on
+the wrong player. Residual risk: MediaRemote and JXA are private, undocumented interfaces that a
+future macOS may change or refuse; the adapter then lists nothing and the browser and AppleScript
+readers still answer. Nothing is stored, and no account, token or password is involved.
+
+**Lyrics (2.9.4).** The card's **Aa** button asks LRCLIB (`src/main/lyrics.js`) for the words of
+the playing sound: one HTTPS request with the title, artist, album and duration, a user agent
+title, an 8 s abort, and nothing written to disk. A not-found answer, a network failure and an
+empty title are each reported as a message, never as an empty panel. The words are sent to the
+renderer over the card's own IPC handler, which only the card's window can call.
 
 **Restart action.** `app:restart` is a no-argument Main handler exposed through the shared preload,
 which every Capri window loads from a local application document. It reads no sender data, writes

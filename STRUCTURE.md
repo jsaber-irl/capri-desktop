@@ -45,9 +45,9 @@ capri-desktop/
 │   │   ├── games-window.js  Local game windows, reaction allowlist and column-move delivery
 │   │   ├── game-reactions.js  Reaction switch, 20 s apart and 30 a window session
 │   │   ├── game-commands-window.js  Per-game command profile editor window
-│   │   ├── music-player.js Fixed-size mini-player window, accounts panel, local-track requests and playback IPC
+│   │   ├── music-player.js Fixed-size mini-player window, sources panel, local-track requests and playback IPC
 │   │   ├── music-control.js Shared media controller and platform reader adapters
-│   │   ├── spotify-api.js  Spotify Web API account: PKCE, sealed tokens, player state and controls
+│   │   ├── lyrics.js  LRCLIB lyrics lookup: exact record, search fallback, no key or account
 │   │   ├── browser-media.js  Safari/Chrome/Edge/Brave/Vivaldi tab reader for music sites (macOS)
 │   │   ├── browser-tabs.js   Allowlisted tab list and the verified media-tab close
 │   │   ├── config.js        Persistent user configuration
@@ -113,7 +113,7 @@ capri-desktop/
 │   │   ├── games/           Standalone tic-tac-toe, Connect Four, rock-paper-scissors and 2048 logic, plus the command profiles (commands.js)
 │   │   ├── index.html       Main overlay document
 │   │   ├── chess.html / chess-ui.js / chess.css  Chess board, history navigation and orientation
-│   │   ├── game.html / game.js / game.css        Tic-tac-toe, Connect Four, rock-paper-scissors and 2048 game windows
+│   │   ├── game.html / game.js / game.css        Tic-tac-toe, Connect Four, rock-paper-scissors, 2048 and Pong game windows
 │   │   ├── game-commands.html / .js / .css        Per-game command profiles and the reaction switch
 │   │   ├── editor.html / editor.js / editor.css  Finder-like file browser, text reader/editor, image editor and PDF page viewer
 │   │   ├── action-journal.html / .js / .css        Read-only action journal with outcome filters and search
@@ -187,7 +187,7 @@ layer that fails to load leaves her as she was, and no skin can execute code or 
 registers IPC, creates the transparent overlay and tray, and starts watchers. `config.js` persists
 settings in Capri's user-data directory. Before configuration reaches a Renderer,
 `rendererConfig()` removes API key values. `setup.js` seals new keys with Electron `safeStorage`
-and exposes `openKey`, the unsealing function Main uses for the Spotify account on later launches.
+and exposes `openKey`, the unsealing function Main uses for those keys on later launches.
 **Restart Capri** in the tray or the circular menu calls `app:restart`: `restartCapri()` flushes
 pending configuration, calls `app.relaunch()` and quits normally, so the new process loads the
 source tree on disk.
@@ -240,14 +240,13 @@ sanitised service name, a catalog id only for the local catalog, a bounded posit
 and offers **Resume at m:ss** on reopen; anything malformed is ignored, and it never autoplays,
 never opens the window and keeps no title, address or path.
 
-With a Spotify Premium account connected in **Accounts**, `spotify-api.js` is a media adapter beside
-the native and browser readers. Authorization uses the Authorization Code flow with PKCE, a loopback
-redirect, and no Client Secret; the access and refresh tokens are sealed with Electron `safeStorage`,
-and `openKey` unseals them after a restart. While the API adapter has a session, `music-control.js`
-hides the duplicate system Spotify reader. Spotify's exact `duration_ms` and `progress_ms` travel with
-a `positionAt` timestamp so the card can advance the clock between reads; the same `seek` command
-serves the bar and the **−10**/**+10** buttons. `music-player.js` exposes the status, connect and
-disconnect IPC; the renderer receives no token.
+A desktop player is read by `music-control.js` through macOS's own **Now Playing** session
+(`MediaRemote`, the state Control Center shows) with a short JXA script: the player's bundle
+identifier, title, artist, album, duration, position and rate, plus a tiny artwork signature. The
+full artwork is fetched once per track and shrunk with `sips`; a command re-reads the session
+first and is refused when another app took the sound. `music-player.js` exposes the lyrics IPC;
+`lyrics.js` reads LRCLIB with the title, artist, album and duration, without a key or an account,
+and the renderer receives the words, never a token.
 
 The card is a fixed 600×400 window with no resize channel in either direction: it is opened at that
 size, Main exposes no size request, and only dragging its background moves it. The heart and repeat

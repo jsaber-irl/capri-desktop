@@ -23,7 +23,6 @@ const notice = el('notice');
 const audio = el('library-audio');
 const sourcesPanel = el('sources');
 const capriSources = el('sources-capri');
-const accountsSources = el('sources-accounts');
 const externalSources = el('sources-external');
 const toggleButton = el('toggle');
 const rewindButton = el('rewind');
@@ -32,6 +31,12 @@ const heartButton = el('heart');
 const loopButton = el('loop');
 const libraryButton = el('library');
 const tabButton = el('close-tab');
+const lyricsButton = el('lyrics');
+const lyricsPanel = el('lyrics-panel');
+const lyricsTitle = el('lyrics-title');
+const lyricsNote = el('lyrics-note');
+const lyricsBody = el('lyrics-body');
+const lyricsClose = el('lyrics-close');
 
 audio.referrerPolicy = 'no-referrer';
 
@@ -49,10 +54,9 @@ let loop = false;
 let liked = new Set();
 let dragging = false;
 let sourcesOpen = false;
+let lyricsFor = '';
 let noticeTimer = 0;
 let lastSessions = [];
-let spotifyStatus = { connected: false, accountName: '', error: '', loading: true };
-let spotifyStatusReady = null;
 // The card advances a reported position itself between two reads, so a track opened mid-song shows
 // the right second immediately instead of waiting for the next poll.
 let positionAnchor = { key: '', seconds: 0, at: 0, playing: false };
@@ -490,6 +494,9 @@ function render() {
 function renderSession(session) {
   if (isLocalPlayback() && session) return;
   activeSession = session || null;
+  // The panel shows the words of one sound: another sound closes it instead of leaving
+  // the previous words under a new title.
+  if (session && lyricsPanel && !lyricsPanel.hidden && `${session.title || ''}|${session.artist || ''}` !== lyricsFor) hideLyrics();
   if (!session) {
     playing = false;
     if (!isLocalPlayback()) { currentLocal = null; localTrackActive = false; }
@@ -632,7 +639,6 @@ function stopLocal() {
 
 async function detectSessions() {
   if (!host?.musicPlayerSessions) return;
-  if (!spotifyStatusReady) await loadSpotifyStatus().catch(() => {});
   const result = await host.musicPlayerSessions();
   if (!result?.ok) {
     if (!isLocalPlayback()) renderSession(null);
@@ -725,110 +731,9 @@ async function closeMediaTab(session) {
   return true;
 }
 
-// The browser path: the account is connected on the service's own page, never with a password or
-// a token given to Capri. The Spotify API path below is separate: it reads the account's active
-// player through the Web API, with tokens kept encrypted by the main process.
-async function openAccount(service) {
-  const result = await host?.musicPlayerAccount?.(service.id);
-  if (!result?.ok) {
-    notify(result?.error || `La page de connexion ${service.label} n’a pas pu être ouverte.`);
-    return;
-  }
-  notify(`Connecte-toi à ${service.label} dans l’onglet qui vient de s’ouvrir. Capri le détectera dès qu’une piste est lue.`, 7000);
-}
-
-async function refreshSpotifyStatus() {
-  const result = await host?.musicPlayerSpotifyStatus?.();
-  spotifyStatus = result?.ok
-    ? {
-      connected: result.connected === true,
-      accountName: result.accountName || '',
-      error: result.error || '',
-      loading: false,
-    }
-    : {
-      connected: false,
-      accountName: '',
-      error: result?.error || '',
-      loading: false,
-    };
-}
-
-function loadSpotifyStatus() {
-  if (!spotifyStatusReady) {
-    spotifyStatusReady = refreshSpotifyStatus().catch(() => {
-      spotifyStatus = { connected: false, accountName: '', error: '', loading: false };
-    });
-  }
-  return spotifyStatusReady;
-}
-
-async function connectSpotifyApi() {
-  notify('Connexion à Spotify… valide l’autorisation dans ton navigateur.', 10000);
-  const result = await host?.musicPlayerSpotifyConnect?.();
-  if (!result?.ok) {
-    notify(result?.error || 'La connexion Spotify a échoué.');
-    await refreshSpotifyStatus().catch(() => {});
-    renderAccounts(lastSessions);
-    return;
-  }
-  spotifyStatus = { connected: true, accountName: result.accountName || '', error: '', loading: false };
-  notify(`Spotify connecté${result.accountName ? ` : ${result.accountName}` : ''}.`, 5000);
-  await detectSessions().catch(() => {});
-}
-
-async function disconnectSpotifyApi() {
-  const result = await host?.musicPlayerSpotifyDisconnect?.();
-  if (!result?.ok) {
-    notify(result?.error || 'La déconnexion Spotify a échoué.');
-    return;
-  }
-  spotifyStatus = { connected: false, accountName: '', error: '', loading: false };
-  notify('Spotify déconnecté de Capri.', 4000);
-  await detectSessions().catch(() => {});
-}
-
-function renderAccounts(sessions = []) {
-  if (!accountsSources) return;
-  accountsSources.replaceChildren();
-  const list = Array.isArray(sessions) ? sessions : [];
-  const spotifyDetected = list.some((session) => cleanServiceName(session.service) === 'spotify');
-  if (spotifyStatus.loading) {
-    accountsSources.append(sourceRow({
-      label: 'Spotify',
-      sublabel: 'Vérification de la connexion…',
-      action: { label: 'Vérification…', disabled: true, run: () => {} },
-    }));
-  } else if (spotifyStatus.connected) {
-    const base = `API connectée${spotifyStatus.accountName ? ` · ${spotifyStatus.accountName}` : ''}${spotifyDetected ? ' · lecteur actif' : ''}`;
-    accountsSources.append(sourceRow({
-      label: 'Spotify',
-      sublabel: spotifyStatus.error ? `${base} · ${spotifyStatus.error}` : base,
-      action: { label: 'Déconnecter', danger: true, run: () => { void disconnectSpotifyApi(); } },
-    }));
-  } else {
-    accountsSources.append(sourceRow({
-      label: 'Spotify',
-      sublabel: spotifyStatus.error || (spotifyDetected ? 'Compte connecté : lecteur détecté par Capri' : 'Se connecter avec l’API Spotify'),
-      action: { label: 'Connecter', run: () => { void connectSpotifyApi(); } },
-      actions: [{ label: 'Ouvrir', quiet: true, run: () => { void openAccount({ id: 'spotify', label: 'Spotify' }); } }],
-    }));
-  }
-  const deezerDetected = list.some((session) => cleanServiceName(session.service) === 'deezer');
-  accountsSources.append(sourceRow({
-    label: 'Deezer',
-    sublabel: deezerDetected ? 'Compte connecté : lecteur détecté par Capri' : 'Se connecter dans le navigateur',
-    action: {
-      label: deezerDetected ? 'Ouvrir' : 'Se connecter',
-      run: () => { void openAccount({ id: 'deezer', label: 'Deezer' }); },
-    },
-  }));
-}
-
 function renderSources(sessions = null, error = '') {
   if (!sourcesPanel || !capriSources || !externalSources) return;
   lastSessions = Array.isArray(sessions) ? sessions : [];
-  renderAccounts(lastSessions);
   capriSources.replaceChildren();
   for (const song of library) {
     const active = currentLocal?.id === song.id && isLocalPlayback();
@@ -918,6 +823,41 @@ function setSourcesOpen(open) {
 
 /* ---------------------------------------------------------------- controls */
 
+/* ---------------------------------------------------------------- lyrics */
+
+// The words of the sound the card shows: asked for that one sound, then displayed. Nothing is
+// kept, and closing the panel forgets the question.
+async function showLyrics() {
+  const session = activeSession || (isLocalPlayback() ? currentLocal : null);
+  if (!session) { notify('Aucun morceau en cours.'); return; }
+  const key = `${session.title || ''}|${session.artist || ''}`;
+  if (lyricsPanel && !lyricsPanel.hidden && lyricsFor === key) { hideLyrics(); return; }
+  if (!lyricsPanel) return;
+  lyricsPanel.hidden = false;
+  lyricsButton?.setAttribute('aria-expanded', 'true');
+  lyricsFor = key;
+  if (lyricsTitle) lyricsTitle.textContent = `Paroles · ${session.artist || session.title || 'morceau'}`;
+  if (lyricsNote) lyricsNote.textContent = 'Recherche des paroles…';
+  if (lyricsBody) lyricsBody.textContent = '';
+  const duration = session.duration || (session.durationMs ? Number(session.durationMs) / 1000 : null);
+  const result = await host?.musicPlayerLyrics?.({
+    title: session.title || '', artist: session.artist || '', album: session.album || '', duration,
+  });
+  if (lyricsFor !== key || lyricsPanel.hidden) return;
+  if (!result?.ok) {
+    if (lyricsNote) lyricsNote.textContent = result?.error || 'Paroles introuvables pour ce morceau.';
+    return;
+  }
+  if (lyricsNote) lyricsNote.textContent = result.synced ? 'Paroles synchronisées' : 'Paroles';
+  if (lyricsBody) lyricsBody.textContent = result.lyrics;
+}
+
+function hideLyrics() {
+  if (lyricsPanel) lyricsPanel.hidden = true;
+  lyricsButton?.setAttribute('aria-expanded', 'false');
+  lyricsFor = '';
+}
+
 async function togglePlayback() {
   if (currentLocal && isLocalPlayback()) {
     localPlayback = true;
@@ -971,6 +911,8 @@ async function stepLocal(direction) {
 }
 
 toggleButton.addEventListener('click', togglePlayback);
+lyricsButton?.addEventListener('click', () => { void showLyrics(); });
+lyricsClose?.addEventListener('click', hideLyrics);
 tabButton?.addEventListener('click', () => { void closeMediaTab(activeSession); });
 
 el('previous').addEventListener('click', async () => {
@@ -1203,7 +1145,6 @@ initializeLibrary().catch((error) => {
   devLog('[music-player] initialisation de la bibliothèque échouée', error);
   host?.musicPlayerReady?.({ ok: false, error: 'La bibliothèque des morceaux intégrés n’a pas pu être chargée.' });
 });
-loadSpotifyStatus().then(() => renderAccounts(lastSessions)).catch(() => {});
 detectSessions().catch((error) => console.error('Unable to detect music sessions:', error));
 startProgressPolling();
 startPositionTicker();
