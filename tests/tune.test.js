@@ -14,6 +14,7 @@ const cp = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 
 const tune = require('../src/main/tune.js');
+const personality = require('../src/main/personality.js');
 const profiles = require('../src/main/profiles.js');
 const ollama = require('../src/main/ollama.js');
 
@@ -74,6 +75,8 @@ test('her persona fits the memory of every profile with room left for the talk (
   const build = (lang, full) => {
     const chat = Object.create(Chat.prototype);
     chat.brain = { assistant: 'claude', lang, watching: true, context: () => 'Running tests in the project. Edited 3 files.', custom: full ? { userName: 'Кирилл', persona: 'x'.repeat(200), memories: ['любит синтвейв', 'работает ночью'] } : {} };
+    // what the overlay is given in its config: her personality file followed by the fixed rules
+    chat.personality = personality.compose();
     chat.apps = full ? Array.from({ length: 12 }, (_, i) => ({ name: `App${i}`, label: `Window title ${i}` })) : [];
     chat.hands = { powers: () => (full ? [`Her hands: ${'x'.repeat(500)}`] : []) };
     chat.eyes = { enabled: full, context: () => (full ? 'You last looked at the screen: a code editor with a terminal. ' : '') };

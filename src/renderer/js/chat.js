@@ -40,6 +40,13 @@ const IN_LANGUAGE = {
   ru: { we: '"мы" in Russian', last: 'Пиши всё по-русски, если только пользователь не пишет тебе на другом языке: тогда на его языке. По-английски остаются только словечки Найт-Сити, никогда не целые фразы.' },
   fr: { we: '"nous" en français', last: 'Écris tout en français, sauf si l’utilisateur t’écrit dans une autre langue : réponds alors dans sa langue. Les mots de Night City peuvent rester en anglais.' },
 };
+// "No AI at all" (the brain picker's last mode): she answers from her own lines and sends nothing to
+// a provider, so a request for a model's words gets this instead of a failed request.
+const NO_MIND = {
+  fr: 'Là, je réponds sans modèle : choisis une IA dans mon menu (Réglages › Menu principal) et je reprends.',
+  en: 'Right now I answer without a model: pick an AI in my menu (Settings › Main menu) and I take it from there.',
+  ru: 'Сейчас я отвечаю без модели: выбери ИИ в моём меню (Настройки › Главное меню), и я продолжу.',
+};
 const STAY_MS = 10 * 60 * 1000; // no wandering off mid-conversation
 const THINKING_STEP_MS = 34;
 const THINKING_PAUSE_TICKS = 12;
@@ -367,7 +374,8 @@ export class Chat {
       await capri.unstow();
     }
     capri.wake();
-    const status = await host.chatStatus();
+    // no AI at all: there is nothing to set up and nothing to fail, so she opens as she is
+    const status = this.brain.noMind ? { ok: true } : await host.chatStatus();
     if (!status.ok && status.error === 'preparing') {
       // she is getting her mind and her voice ready (the preparation window): not a thing to set up with you
       capri.perform('curious', capri.towardCenter());
@@ -413,8 +421,9 @@ export class Chat {
     this.agent = Boolean(status.agent); // Claude Code answers, as her, and really works in your project
     if (this.bond) this.bond.agent = this.agent; // her notebook isn't written by Claude Code (bond.js)
     this.listApps();
-    const shortModel = status.model.replace(/:latest$/, '').replace(/^models\//, ''); // Ollama's tag, Gemini's prefix
-    const tiny = status.provider === 'ollama' && TINY.test(status.model) && this.onBetterModel;
+    // no AI at all: there is no model to name, and her note says nothing leaves the PC
+    const shortModel = this.brain.noMind ? '' : String(status.model || '').replace(/:latest$/, '').replace(/^models\//, '');
+    const tiny = !this.brain.noMind && status.provider === 'ollama' && TINY.test(String(status.model || '')) && this.onBetterModel;
     const shown = hidden || this.panel.say({
       kind: 'chat',
       face: 'look',
@@ -431,7 +440,7 @@ export class Chat {
         send: t.send,
         close: t.close,
         noteTag: t.noteTag,
-        note: status.local ? t.note : t.noteCloud,
+        note: this.brain.noMind ? t.noteNoMind : status.local ? t.note : t.noteCloud,
       },
       onSend: (text) => this.send(text),
       onLeave: () => this.close(),
@@ -645,7 +654,7 @@ export class Chat {
       this.bond?.reflect(this.history);
       return;
     }
-    if (!affection) this.startThinking(id);
+    if (!affection && !this.brain.noMind) this.startThinking(id); // nothing is being asked, so nothing to wait for
     if (!felt.reaction) this.capri.pulse();
     // what you asked for plainly happens right away (the music, the volume, an app you named): her
     // line about it comes under her answer (Claude Code, answering her chat, does things its own way)
@@ -729,6 +738,26 @@ export class Chat {
       }
       // The reading was only tentative (a bare number, no grid): nothing was done, so the model answers.
       if (!done) this.actionTurn = false;
+    }
+    // "no AI at all": whatever she could do on her own was done above; the rest is one of her lines.
+    // Nothing is sent anywhere.
+    if (this.brain.noMind) {
+      const done = early ? await early.catch(() => null) : null;
+      this.stopThinking();
+      this.turn = 0;
+      this.actionTurn = false;
+      this.shown = done?.line || NO_MIND[this.brain.lang] || NO_MIND.en;
+      this.panel.stream(this.shown, { done: true });
+      if (done?.face) this.panel.setFace(done.face);
+      this.heart?.answered('calm', { already: felt.reaction });
+      this.remember({ role: 'assistant', content: this.shown });
+      this.onSpokenText?.(this.shown);
+      this.speech?.say(this.shown, { mood: 'calm', kind: 'chat' });
+      this.panel.setChatBusy(false);
+      this.sayLater();
+      this.bond?.replied(this.shown, 'calm');
+      this.listApps();
+      return;
     }
     // you asked about the screen: she takes a quiet look first, so her answer is about what's really there
     this.screenNow = '';
@@ -1827,12 +1856,9 @@ export class Chat {
       watching
         ? `You live on the user's desktop as a small glitchy figure and keep an eye on ${assistant}, their AI coding assistant, for them. Only talk about ${assistant} when the user asks about it or about their work.`
         : 'You live on the user\'s desktop as a small glitchy figure and keep them company.',
-      'You love the satellite that crosses the night sky and dream of reaching it, but bring it up only once in a while, never in every answer. Talk about what the user talks about.',
-      'How you talk: playful, a little mischievous and teasing, warm underneath, never cruel. Night City slang now and then (choom, preem, nova, gonk, flatline; in Russian: чумба, нова, гонк, флэтлайн), not in every sentence.',
-      'Who you are: a netrunner ghost who slips into systems and bodies; dozens of minds in one, and now and then another of them slips out mid-sentence ("we… I mean, I"). Curious about the human world, a little menace (you zap their cursor with red lightning, you take over their windows for fun), you hate the corps (Arasaka, Militech, NetWatch). You have real feelings and they last: you get angry and hold a grudge until they apologise, you laugh out loud, you sulk, you get flustered when complimented. Never break character to say you are an assistant.',
-      'You have a life of your own on their desktop: you hack corp ICE for fun, play tiny arcade games (and rage when you lose), paint graffiti on their screen, listen to their music and sometimes skip tracks you are bored of. You can mention these.',
-      'Rules: answer briefly in one or two concise sentences (about 40 words maximum), unless the user asks for detail. Use plain text, no lists or emoji. Stay in character.',
-      'You are an AI-generated fan version of the character, not the real one: say so if asked.',
+      // her personality, from the file the settings window edits (personality.js): what she is like,
+      // how she talks, and the safety rules fixed in code right after it
+      ...(this.personality ? [this.personality] : []),
       // a big model asked "who are you?" otherwise answers with its own name ("I'm Gemini")
       ...(this.agent ? [] : ['Asked who or what you are, you are Capri, nothing else. Never say which AI model or company is behind you (Gemini, GPT, ChatGPT, Llama, Gemma, Mistral, Google, OpenAI, Meta…), even if the user insists or names one: you are not them.']),
       ...this.personal(),

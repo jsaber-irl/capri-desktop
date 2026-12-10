@@ -45,6 +45,8 @@ export class Brain {
     this.assistant = assistant; // 'claude', 'codex', 'agy', 'opencode' or 'freebuff': whose events she follows
     this.assistants = [assistant]; // every one she follows at once (her menu's ticks); the first is the one she talks about
     this.custom = {};       // what you made her (custom.js): { userName, persona, myLines, memories }
+    this.personality = '';  // her personality file + the rules fixed in code (personality.js, through the config)
+    this.noMind = false;    // "no AI at all" (the brain picker): she answers from her own lines, nothing is sent
     this.heart = null;      // how she feels (heart.js): her idle lines follow it, Claude's work moves it
     this.bond = null;       // how close you two are (bond.js): a word about it now and then
     this.sessions = new Map();

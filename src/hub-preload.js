@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('hub', {
   voiceDiagnostics: () => ipcRenderer.invoke('hub:voiceDiagnostics'),
   voiceFallback: (engine) => ipcRenderer.invoke('hub:voiceFallback', String(engine)),
   apply: (choice) => ipcRenderer.invoke('hub:apply', choice),
+  personalitySave: (text) => ipcRenderer.invoke('hub:personalitySave', String(text)),
+  personalityReset: () => ipcRenderer.invoke('hub:personalityReset'),
   retry: () => ipcRenderer.invoke('hub:retry'),
   stop: () => ipcRenderer.invoke('hub:stop'),
   report: () => ipcRenderer.invoke('hub:report'),

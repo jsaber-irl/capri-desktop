@@ -74,6 +74,8 @@ capri-desktop/
 │   │   ├── update-helper.js Revalidates the handoff and starts platform installation
 │   │   ├── update-public-key.pem Embedded Ed25519 release-verification key
 │   │   ├── setup.js         AI provider/key setup and encrypted credential handling
+│   │   ├── brain-picker.js  Provider-first registry: local, free, paid, own address and no AI, with presets
+│   │   ├── personality.js   personality.md: her default, the edit, the reset, and the rules fixed in code
 │   │   ├── system.js        Allowlisted OS actions, including chat PC care
 │   │   ├── devices.js       Windows audio/radio/USB/brightness/Game Bar adapters
 │   │   ├── setups.js        Saved window and audio workspace layouts
@@ -166,6 +168,25 @@ colour pickers for effect colours and numeric controls for hue, mix, saturation,
 Accessory editing includes a scaled Capri preview that can be dragged, pixel-exact X/Y inputs, and
 size sliders. The card is wider than other circular-menu cards, stays vertically centered after
 asynchronous content loads, and its body scrolls when the content exceeds the viewport.
+
+### Where her answers come from, and her personality
+
+`brain-picker.js` is the provider-first registry the settings window is built on: five modes
+(**on this PC**, **free tier**, **paid**, **your own address**, **no AI**) and one entry per service,
+with the provider id `llm.js` uses, a preset model, and which ones hand out a free key (NVIDIA Build
+is in the free tier for that reason). `hub.js` builds its service list from that registry and adds
+each service's mode to what it tells the page; the page asks for a mode before listing services, and
+that mode row is the choice of mind (the old three-button row is gone); `patchFor` writes `noMind` when **no AI** is picked
+and clears it when a mind is picked again, and `chat.js` answers from her own lines in that mode
+without calling a provider. The registry neither reads a key nor reaches the network: the connection
+test stays in `main.js` (`useProvider`).
+
+`personality.js` owns `personality.md` in her data folder: the default text, the size-checked 0600
+write through a temporary file, and **Reset to her default**. `SAFETY_RULES` is fixed in code and
+`compose()` always puts it after the file's text, whatever the file says. Main reads it once and
+sends the composed prompt as `personality` in the overlay's config, which `chat.js` puts in her
+`persona()`; the settings window's card only edits the file, through `hub:personalitySave` and
+`hub:personalityReset`, and a save pushes the new config to the overlay at once.
 
 `modPreview()` gives every installed mod a validated preview for the Mods tab: a palette becomes two
 `#rrggbb` colours and a hue, an accessory becomes the embedded PNG or an HTTPS image with its host

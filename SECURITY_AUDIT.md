@@ -147,6 +147,35 @@ Recording checks or the operating system's own permissions. The tests use a fake
 window and a fake pointer adapter; the global shortcut and journal export were exercised in
 Electron, but no physical click was performed.
 
+## 2.9.4 pass: no-AI mode, the personality file and the brain registry
+
+The provider-first picker (`src/main/brain-picker.js`) is data only: one entry per service, holding
+the provider id `llm.js` keeps, a preset model, a menu tag and whether its key is free. It reads no
+key, opens no socket and writes no file. `hub.js` builds the services it offers from that registry
+instead of keeping a second list, and copies each service's mode into the state the window receives.
+The registry cannot widen what a provider may do: the connection test stays in `useProvider` and the
+key storage in `safeStorage`.
+
+**No AI at all** (`noMind`) is enforced where the decision is made rather than by hiding a control.
+Main marks no service as connected while it is set, and the overlay's chat (`src/renderer/js/chat.js`)
+skips the provider status call when it opens and never calls `chatSend` for a message: the reply is
+one of her own localised lines. Actions that need no model (the music, an app the user named, the
+volume) still run through the same allowlisted adapters. The setting changes only by an explicit
+choice in the settings window; dismissing the window leaves it untouched, and the patch that turns
+it off is written only when a mind is picked again.
+
+Her personality is `personality.md` under `userData`, written by `src/main/personality.js` with mode
+0600 through a temporary file renamed into place, bounded to 8,000 characters and stripped of NUL
+bytes. The safety rules are constants in that module and `compose()` appends them after the file's
+text, so the file cannot replace or precede them. The composed prompt is only sent inside a normal
+request to the provider the user selected; the settings window reads the editable text alone through
+`hub:personalitySave` and `hub:personalityReset`, both owned by Main.
+
+This pass is source-level plus automated tests (`tests/brain-picker.test.js`,
+`tests/personality.test.js`, `tests/hub.test.js`, `tests/chat.test.js`). No Electron window was opened,
+so the new mode row and the personality card were not exercised on screen; the chat path is covered
+through the module's public methods with a stubbed host, not in a running renderer.
+
 ## Other changes reviewed in the current source
 
 Local game enhancements keep game state within Capri's game service or dedicated renderer. Chess

@@ -332,6 +332,22 @@ the selected vision provider; cloud speech recognition and synthesis send the au
 for that service. Local Ollama, Piper, and Chatterbox can keep those requests on the device after
 their components have been installed.
 
+**No AI at all** is a real mode, not a label on a button. `noMind` is checked where the request would
+be made: Main reports no service as connected while it is set, and her chat opens without asking any
+provider and answers a message from her own localised lines instead of sending it. Prompt,
+conversation history and screen descriptions stay on the computer in that mode. What she does
+locally without a model (the music, an app the user named, the volume) still runs through the same
+allowlisted actions. The mode is left only by choosing a mind again in the same window; closing the
+window without choosing leaves the setting as it is.
+
+Her personality is a local file, `personality.md` in Capri's data directory: written with mode 0600
+through a temporary file renamed into place (so a failed save cannot truncate the previous text),
+bounded to 8,000 characters, NUL bytes stripped. Only the editable text lives there — the safety
+rules are fixed in `src/main/personality.js` and `compose()` appends them after the file's text, so an
+edited or imported personality cannot remove them. The composed prompt is sent to the selected
+provider only as part of a normal chat request; the file is never uploaded on its own, and the
+settings window receives the editable part through the same IPC as the rest of its state.
+
 The **Data and privacy** window can inventory local categories, import/export Markdown, delete
 individual entries or categories, configure retention for dated structured-memory entries (globally
 or per category, with a **Preview** that only counts the entries a policy would remove before

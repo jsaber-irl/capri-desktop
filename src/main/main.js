@@ -42,6 +42,7 @@ const { Cleanup } = require('./cleanup');
 const nodeCheck = require('./node-check');
 const { createPrepare } = require('./prepare');
 const { createHub } = require('./hub');
+const personalityLib = require('./personality');
 const { AUTOMATION_TARGETS, createMacPermissionsWindow, macPermissionsMenuItem, listMacWindows } = require('./mac-permissions');
 const { createIncomingCall } = require('./incoming-call');
 const { createChessWindow } = require('./chess-window');
@@ -1258,6 +1259,14 @@ function text3(fr, en, ru) {
   return lang === 'en' ? en : lang === 'ru' ? ru : fr;
 }
 
+// Her personality file, read once and kept until the settings window writes it (personality.js).
+// `personality` in the overlay's config is the prompt: her text, then the safety rules fixed in code.
+let personalityCache = null;
+function personalityNow() {
+  if (!personalityCache) personalityCache = personalityLib.read(app.getPath('userData'));
+  return personalityCache;
+}
+
 // What the overlay gets: `lang` is the resolved one, `langSetting` what the user picked.
 /** Produit la configuration Renderer sans transmettre les valeurs des clés API. */
 function rendererConfig() {
@@ -1270,6 +1279,7 @@ function rendererConfig() {
     appearanceMods: active?.appearances || [],
     activeSkin: skinsNow().summary(), // { id, name, layers }: the layer images come on demand
     keys: Object.keys(apiKeys || {}),
+    personality: personalityNow().composed, // what she is told she is, in her own file's words + the fixed rules
     assistant: activeAssistant().id,
     assistants: activeAssistantIds(),
     lang: resolveLang(cfg.lang),
@@ -3603,6 +3613,24 @@ function main() {
       mind: { status: tuneStatus, measure: () => tuneMind({ force: true }) },
       voiceStatus: voiceReport,
       applyVoiceFallback,
+      // her personality as a file (personality.js): the page edits it, main writes it and tells the
+      // overlay at once, so the next answer already comes in her new voice
+      personality: {
+        status: () => {
+          const st = personalityNow();
+          return { text: st.text, isDefault: st.isDefault, max: st.max };
+        },
+        save: (text) => {
+          const res = personalityLib.save(app.getPath('userData'), text);
+          if (res.ok && overlay && !overlay.isDestroyed()) overlay.webContents.send('capri:config', rendererConfig());
+          return res;
+        },
+        reset: () => {
+          const res = personalityLib.reset(app.getPath('userData'));
+          if (res.ok && overlay && !overlay.isDestroyed()) overlay.webContents.send('capri:config', rendererConfig());
+          return res;
+        },
+      },
       protocolUrl: 'capri://app/src/renderer/hub.html',
       onClosed: () => rebuildTray(),
     });

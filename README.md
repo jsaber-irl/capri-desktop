@@ -1,4 +1,4 @@
-## **Project Capricorn (2.9.3)**
+## **Project Capricorn (2.9.4)**
 
 Capri, the construct **Project Capricorn** from *Cyberpunk: Edgerunners* (Season 2), lives on your desktop. She watches your coding assistants — **Claude Code**, **Codex**, **Antigravity**, **OpenCode** and **Freebuff**, several at once — teleports around, causes glitches, comments on every action, rushes over when permission is needed, and bursts with joy when the work is finished.
 
@@ -143,6 +143,13 @@ npm run dist:linux
 ## Connecting to an AI
 
 Capri can work with a local AI, a cloud provider, or Claude Code.
+
+The connection assistant asks **where her answers come from** before which service: **on this PC**
+(Ollama), a **free tier**, a **paid** one, **your own address** (any OpenAI-compatible server), or
+**no AI at all**. The last one is a real mode: her chat opens without a model and answers from her own
+lines, so nothing is sent anywhere, while the music, an app you name and the volume still work. Her
+character lives in `personality.md`, edited from **Settings → Main menu → Her personality**, with her
+safety rules fixed in code after it.
 
 From the chat, Capri can also open a validated web search for requests such as “look up the Louvre’s opening hours online”.
 The terminal provides the equivalent `/search web <query>` command. Search requests open the default browser; Capri does not
@@ -334,6 +341,8 @@ Settings are stored in `config.json` in Capri's data directory. Important settin
 | `vision`, `visionEvery` | Screen vision and interval between captures |
 | `rhythm`, `hands`, `handsType` | Dancing and window control |
 | `learn`, `memories`, `myLines` | Learning and personalization |
+| `noMind` | No AI at all (the brain picker's last mode): she answers from her own lines and sends nothing to a provider |
+| `personality.md` | Her personality, edited from **Settings → Main menu → Her personality** or by hand in her data folder; her safety rules stay fixed in code after it |
 | `emotions`, `life`, `dj`, `musicAware`, `wander` | Autonomous activities |
 | `possess`, `possessMove` | Window possession and movement |
 | `mindTune` | Local model tuning results |

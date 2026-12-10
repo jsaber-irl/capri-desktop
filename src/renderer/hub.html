@@ -28,7 +28,8 @@
     <section id="mind" class="card" aria-labelledby="mindTitle">
       <h2 id="mindTitle" class="card__title"></h2>
       <p id="mindSub" class="card__sub"></p>
-      <div id="mindChoices" class="choices" role="radiogroup" aria-labelledby="mindTitle"></div>
+      <h3 id="brainModeTitle" class="panel__title"></h3>
+      <div id="brainModes" class="choices choices--modes" role="radiogroup" aria-labelledby="brainModeTitle"></div>
       <div id="mindOllama" class="panel" hidden>
         <p id="ollamaLine" class="panel__line"></p>
         <div id="recBox" class="rec" hidden>
@@ -128,6 +129,18 @@
       <div class="install__go">
         <button id="retune" type="button" class="btn"></button>
       </div>
+    </section>
+
+    <section id="persona" class="card" aria-labelledby="personaTitle">
+      <h2 id="personaTitle" class="card__title"></h2>
+      <p id="personaSub" class="card__sub"></p>
+      <p id="personaNote" class="panel__line"></p>
+      <textarea id="personaText" spellcheck="false" rows="10"></textarea>
+      <div class="install__go">
+        <button id="personaSave" type="button" class="btn btn--small"></button>
+        <button id="personaReset" type="button" class="btn btn--small"></button>
+      </div>
+      <p id="personaState" class="keybox__result" role="status" aria-live="polite"></p>
     </section>
 
     <section id="manage" class="card" aria-labelledby="manageTitle">

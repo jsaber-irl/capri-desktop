@@ -778,6 +778,8 @@ async function boot() {
   const custom = new Custom({ guide, host, brain, capri, voice });
   guide.custom = custom;
   brain.custom = mine(config);
+  brain.personality = config.personality || ''; // personality.js: her file, then the rules fixed in code
+  brain.noMind = config.noMind === true;        // no AI at all: nothing is sent to a provider
   // the first Claude Code event that ever reaches her: so you know it worked
   brain.linked = config.linked;
   brain.watching = config.claude !== false;
@@ -990,6 +992,8 @@ async function boot() {
     }
     brain.watching = cfg.claude !== false;
     brain.custom = mine(cfg);
+    brain.personality = cfg.personality || '';
+    brain.noMind = cfg.noMind === true;
     brain.assistant = cfg.assistant;
     brain.assistants = nextAssistants;
     panel.labels = linesFor(cfg.lang, cfg.assistant);

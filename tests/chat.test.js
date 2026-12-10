@@ -672,3 +672,62 @@ test('the game profile handlers open, play a cell, reset and stop through her ho
     { line: 'broken', face: 'aside' },
   );
 });
+
+test('no AI at all: her chat opens without asking a provider and says nothing leaves the PC', async () => {
+  const { Chat } = await load('chat.js');
+  const said = [];
+  const chat = Object.assign(Object.create(Chat.prototype), {
+    open: false, turn: 0, history: [], cold: false, agent: false, bond: null, listApps() {},
+    brain: {
+      noMind: true,
+      lang: 'en',
+      t: { chat: {
+        badge: 'AI', hello: ['Hi.'], again: ['Again.'], placeholder: 'Say something…', send: 'Send',
+        close: 'Close', noteTag: 'AI', note: 'local AI', noteCloud: 'online AI', noteNoMind: 'her own lines',
+      } },
+    },
+    panel: {
+      say: (payload) => { said.push(payload); return true; },
+      chatInput: { focus() {} }, chatTurn() {}, stream() {}, setFace() {}, setChatBusy() {}, setActions() {}, hide() {},
+    },
+    host: {
+      chatStatus: () => assert.fail('no AI: there is no provider to ask about'),
+      chatMemory: async () => [],
+      focusOverlay() {},
+    },
+    capri: { stowed: false, wake() {}, perform() {}, towardCenter: () => null, nextMove: 0, nextGaze: 0 },
+  });
+  await chat.begin();
+  assert.equal(chat.open, true, 'she opens as she is');
+  assert.equal(said.length, 1);
+  assert.equal(said[0].kind, 'chat');
+  assert.equal(said[0].tag, '', 'no model to name');
+  assert.equal(said[0].chat.note, 'her own lines', 'the note says nothing leaves the PC');
+});
+
+test('no AI at all: a request is answered from her own line and nothing is sent to any provider', async () => {
+  const { Chat } = await load('chat.js');
+  const shown = [];
+  const make = (lang) => Object.assign(Object.create(Chat.prototype), {
+    open: true, turn: 0, history: [], actionTurn: false, drawingNow: '', later: '',
+    brain: { noMind: true, lang }, heart: null, bond: null, speech: null, hands: null, eyes: null,
+    panel: {
+      setChatBusy() {}, setActions() {}, chatTurn() {}, setFace() {}, thinking() {}, clearThinking() {},
+      stream: (line, options) => shown.push({ line, options }),
+    },
+    host: {
+      chatSend: () => assert.fail('no AI: nothing may be sent to a provider'),
+      chatStatus: () => assert.fail('no AI: no provider status'),
+    },
+    capri: { pulse() {} },
+    asked: () => null,
+    remember() {}, sayLater() {}, listApps() {},
+  });
+  for (const [lang, words] of [['fr', /sans modèle/], ['en', /without a model/], ['ru', /без модели/]]) {
+    shown.length = 0;
+    await make(lang).send('Raconte-moi une blague');
+    assert.equal(shown.length, 1, `${lang}: one answer, from her`);
+    assert.deepEqual(shown[0].options, { done: true });
+    assert.match(shown[0].line, words, `${lang}: she says it in that language`);
+  }
+});

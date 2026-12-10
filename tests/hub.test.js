@@ -26,7 +26,7 @@ class FakeWindow extends EventEmitter {
   close() { this.destroyed = true; this.emit('closed'); }
 }
 
-function world({ hw = hardware.make({ ram: 15.9 * GB, cpu: { name: 'Intel i5', threads: 8 }, disk: { path: '', free: 200 * GB, total: 500 * GB } }), have = { ollama: false, models: [], chatterbox: false, piper: false }, cfg = {}, connect, cleanup, uninstall, mind } = {}) {
+function world({ hw = hardware.make({ ram: 15.9 * GB, cpu: { name: 'Intel i5', threads: 8 }, disk: { path: '', free: 200 * GB, total: 500 * GB } }), have = { ollama: false, models: [], chatterbox: false, piper: false }, cfg = {}, connect, cleanup, uninstall, mind, personality } = {}) {
   const handlers = new Map();
   const listeners = new Map();
   const ipcMain = { handle: (c, fn) => handlers.set(c, fn), on: (c, fn) => listeners.set(c, fn) };
@@ -51,7 +51,7 @@ function world({ hw = hardware.make({ ram: 15.9 * GB, cpu: { name: 'Intel i5', t
     saveVoiceKey: ({ engine, key }) => { updateConfig({ ttsEngine: engine, apiKeys: { ...config.value.apiKeys, [engine]: `enc:${key}` } }); return { ok: true }; },
     keyPages: { groq: 'https://console.groq.com/keys', gemini: 'https://aistudio.google.com/apikey' },
     voiceKeyPages: { openai: 'https://platform.openai.com/api-keys' },
-    cleanup, uninstall, mind,
+    cleanup, uninstall, mind, personality,
     protocolUrl: 'capri://app/src/renderer/hub.html',
   });
   return { hub, handlers, listeners, config, updates, prov, opened, clipboard, call: (c, ...a) => handlers.get(c)({}, ...a), fire: (c, ...a) => listeners.get(c)({}, ...a) };
@@ -78,7 +78,7 @@ test('what the page is told: this PC, the models (what is there, what is heavy),
   assert.deepEqual([groq.connected, groq.keySaved, groq.keyPage], [true, true, true], 'the one that answers her now, with its key');
   assert.equal(s.cloud.find((c) => c.id === 'gemini').connected, false);
   assert.equal(s.cloud.find((c) => c.id === 'pollinations').connected, false, 'a service with no key is connected only when it is the one she uses');
-  assert.deepEqual(s.current, { provider: 'groq', chatModel: 'gemma3:4b', ttsEngine: 'system', customUrl: '', voiceEffects: true, voicePitch: 1, ttsRate: 1, voiceRobot: 0, voiceGlitch: 0, voiceLayers: false });
+  assert.deepEqual(s.current, { provider: 'groq', chatModel: 'gemma3:4b', noMind: false, ttsEngine: 'system', customUrl: '', voiceEffects: true, voicePitch: 1, ttsRate: 1, voiceRobot: 0, voiceGlitch: 0, voiceLayers: false });
   assert.match(s.ui.title, /Главное меню/);
   assert.match(s.ui['profile-standard'], /Средний/, 'the page gets the preparation\'s lines too');
   assert.deepEqual(s.have.models, ['gemma3:4b', 'qwen2.5:7b']);
@@ -337,6 +337,60 @@ test('how her mind was fitted to this PC: told with the state, measured again on
   assert.equal(await bare.call('hub:tune'), null);
   assert.equal(await bare.call('hub:retune'), null);
   assert.doesNotThrow(() => bare.hub.tuneChanged());
+});
+
+// ---- where her answers come from (the provider-first picker), and her personality file ----
+
+test('the brain picker: a mode first, every service filed under one, and "no AI" kept apart', async () => {
+  const w = world({ cfg: { provider: 'groq', apiKeys: { groq: 'enc:x' } } });
+  const s = await w.call('hub:state');
+  assert.deepEqual(s.brains.modes, ['local', 'free', 'paid', 'custom', 'none']);
+  assert.deepEqual([s.brains.current.mode, s.brains.current.id], ['free', 'groq']);
+  const mode = Object.fromEntries(s.cloud.map((c) => [c.id, c.mode]));
+  assert.equal(mode.groq, 'free');
+  assert.equal(mode.nvidia, 'free', 'NVIDIA Build hands out a free key, so it is in the free tier');
+  assert.equal(s.cloud.find((c) => c.id === 'nvidia').freeKey, true);
+  assert.equal(mode.anthropic, 'paid');
+  assert.equal(mode.custom, 'custom');
+  assert.ok(Object.values(mode).every((m) => m !== 'local'), 'the local services are not in the cloud list');
+  const local = world({ cfg: { provider: 'lmstudio' } });
+  assert.equal((await local.call('hub:state')).brains.current.mode, 'local');
+  const none = await world({ cfg: { provider: 'ollama', noMind: true } }).call('hub:state');
+  assert.deepEqual([none.brains.current.mode, none.brains.current.id], ['none', 'none']);
+  assert.equal(none.current.noMind, true);
+  assert.equal(none.cloud.find((c) => c.id === 'groq').connected, false, 'no AI: no service is the one she uses');
+});
+
+test('choosing "no AI" writes it, and choosing a mind again takes it away; a plain "later" changes nothing', async () => {
+  const none = world();
+  await none.call('hub:apply', { mind: 'skip', noMind: true });
+  assert.equal(none.updates[0].noMind, true);
+  assert.equal(none.updates[0].hubDone, true);
+  const back = world({ cfg: { noMind: true } });
+  await back.call('hub:apply', { mind: 'ollama', model: 'gemma3:4b' });
+  assert.equal(back.updates[0].noMind, false);
+  const later = world({ cfg: { noMind: true } });
+  await later.call('hub:apply', { mind: 'skip' });
+  assert.equal('noMind' in later.updates[0], false, 'nothing said about it, nothing changed');
+});
+
+test('her personality: handed to the page, saved through main, reset to her default', async () => {
+  const calls = [];
+  const personality = {
+    status: () => ({ text: 'Mine.', isDefault: false, max: 8000 }),
+    save: (text) => { calls.push(['save', text]); return { ok: true, text, isDefault: false, max: 8000 }; },
+    reset: () => { calls.push(['reset']); return { ok: true, text: 'default', isDefault: true, max: 8000 }; },
+  };
+  const w = world({ personality });
+  assert.deepEqual((await w.call('hub:state')).personality, { text: 'Mine.', isDefault: false, max: 8000 });
+  const saved = await w.call('hub:personalitySave', 'Be a pirate.');
+  assert.deepEqual(calls[0], ['save', 'Be a pirate.']);
+  assert.deepEqual([saved.ok, saved.text], [true, 'Be a pirate.']);
+  const reset = await w.call('hub:personalityReset');
+  assert.deepEqual(calls[1], ['reset']);
+  assert.deepEqual([reset.ok, reset.isDefault], [true, true]);
+  assert.equal((await world().call('hub:personalitySave', 'x')).ok, false, 'no file owned by her: nothing to save');
+  assert.equal((await world().call('hub:personalityReset')).ok, false);
 });
 
 test('the words of her main menu and of her preparation: Russian and English have the same lines, with the same blanks to fill', () => {

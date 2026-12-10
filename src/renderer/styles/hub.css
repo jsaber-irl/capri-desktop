@@ -20,6 +20,9 @@ body { overflow-y: auto; }
 
 /* the choices: big cards, one picked */
 .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+/* the brain picker: where her answers come from, one card per mode, ahead of the services */
+.choices--modes { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 14px; }
+.choices--modes .choice { min-height: 96px; }
 .choice { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 12px 12px 10px; background: var(--ink); border: 2px solid var(--ink-3); cursor: pointer; min-height: 120px; }
 .choice:hover { border-color: var(--violet); }
 .choice input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
@@ -113,3 +116,8 @@ body { overflow-y: auto; }
 .btn--danger[data-armed='true'], .inv__row .btn[data-armed='true'] { background: var(--red); color: #fff; }
 .btn[data-armed='true'] { animation: none; }
 #manage[data-flash='true'] { outline: 2px solid var(--amber); outline-offset: 3px; }
+
+/* her personality: a file you edit here (personality.js owns it, not the page) */
+#personaText { width: 100%; box-sizing: border-box; min-height: 180px; resize: vertical; font: 12px/1.55 'JetBrains Mono', Consolas, monospace; color: var(--paper); background: var(--ink); border: 1px solid var(--ink-3); padding: 10px 11px; }
+#personaText:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+#personaState { min-height: 18px; }

@@ -10,6 +10,7 @@
 
 const path = require('node:path');
 const { table } = require('./hub-lines');
+const brainPicker = require('./brain-picker');
 const prepareLines = require('./prepare-lines');
 const profiles = require('./profiles');
 const { sameModel } = require('./provision');
@@ -18,25 +19,25 @@ const { voiceDiagnosticsText } = require('./voice-diagnostics');
 
 const GB = 1024 ** 3;
 
-// the services that can answer her: how they are told apart in the menu, and whether they take a key
-const CLOUD = [
-  { id: 'groq', tag: 'free', key: true },
-  { id: 'gemini', tag: 'free', key: true },
-  { id: 'openrouter', tag: 'free-some', key: true },
-  { id: 'pollinations', tag: 'nokey', key: false, optionalKey: true },
-  { id: 'anthropic', tag: 'best', key: true },
-  { id: 'openai', tag: 'paid', key: true },
-  { id: 'mistral', tag: 'paid', key: true },
-  { id: 'deepseek', tag: 'paid', key: true },
-  { id: 'nvidia', tag: 'paid', key: true },
-  { id: 'custom', tag: 'own', key: false, url: true },
-];
+// the services that can answer her, as the picker files them (brain-picker.js): one list, no second
+// copy to keep in step. The menu only adds how they are tried — a key, a page to take one, an
+// address of your own — and reads the mode back from the registry.
+const CLOUD = brainPicker.CHOICES
+  .filter((c) => c.provider && c.mode !== 'local')
+  .map((c) => ({
+    id: c.provider,
+    tag: c.tag,
+    key: c.key === true,
+    optionalKey: c.optionalKey === true,
+    url: c.needsUrl === true,
+    freeKey: c.freeKey === true,
+  }));
 const VOICES = ['piper', 'chatterbox', 'system', 'openai', 'elevenlabs', 'fish'];
 const MINDS = ['ollama', 'cloud', 'skip'];
 
 const SECTIONS = new Set(['manage', 'voice']); // the places of the page a button elsewhere can open it at
 
-function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config, updateConfig, lang, connect, saveVoiceKey, keyPages, voiceKeyPages = {}, cleanup = null, uninstall = null, mind = null, voiceStatus = null, applyVoiceFallback = null, beginJob = null, endJob = () => {}, protocolUrl, onClosed }) {
+function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config, updateConfig, lang, connect, saveVoiceKey, keyPages, voiceKeyPages = {}, cleanup = null, uninstall = null, mind = null, voiceStatus = null, applyVoiceFallback = null, beginJob = null, endJob = () => {}, personality = null, protocolUrl, onClosed }) {
   let win = null;
   let applied = false; // the button was pressed in this window: closing it is not "skip"
   let last = null; // the last look at the PC, for the previews (a look takes a second or two)
@@ -51,7 +52,9 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
 
   const cloudState = (cfg) => CLOUD.map((c) => ({
     ...c,
-    connected: cfg.provider === c.id && (!c.key || Boolean(cfg.apiKeys?.[c.id])),
+    // the picker's mode is the registry's: the page asks for a mode first, then shows its services
+    mode: brainPicker.modeOf(c.id),
+    connected: cfg.provider === c.id && (cfg.noMind !== true) && (!c.key || Boolean(cfg.apiKeys?.[c.id])),
     keySaved: Boolean(cfg.apiKeys?.[c.id]),
     keyPage: Boolean(keyPages[c.id]),
   }));
@@ -71,11 +74,15 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
       models: rec.rows.map((m) => ({ model: m.model, bytes: m.bytes, vision: m.vision, ru: m.ru, rank: m.rank, heavy: m.rank === 'heavy', have: Boolean(sameModel(have.models || [], m.model)) })),
       rec: { mind: { best: rec.best, alt: rec.alt, bestWhy: rec.bestWhy, altWhy: rec.altWhy }, voice: profiles.recommendVoice(hw) },
       cloud: cloudState(cfg),
+      // where her answers come from, asked before which service: modes, their services, and the one on
+      brains: brainPicker.state({ provider: cfg.provider, noMind: cfg.noMind === true }),
+      // her personality, as the file holds it (the fixed safety rules are never part of the editable text)
+      personality: personality ? personality.status() : null,
       voiceKeys: { openai: Boolean(cfg.apiKeys?.openai), elevenlabs: Boolean(cfg.apiKeys?.elevenlabs), fish: Boolean(cfg.apiKeys?.fish) },
       node: { auto: cfg.autoNode !== false },
       tune: mind ? mind.status() : null,
       current: {
-        provider: cfg.provider, chatModel: cfg.chatModel, ttsEngine: cfg.ttsEngine || 'system', customUrl: cfg.customUrl || '',
+        provider: cfg.provider, chatModel: cfg.chatModel, noMind: cfg.noMind === true, ttsEngine: cfg.ttsEngine || 'system', customUrl: cfg.customUrl || '',
         voiceEffects: cfg.voiceEffects !== false, voicePitch: cfg.voicePitch ?? 1, ttsRate: cfg.ttsRate ?? 1,
         voiceRobot: cfg.voiceRobot ?? 0, voiceGlitch: cfg.voiceGlitch ?? 0, voiceLayers: cfg.voiceLayers === true,
       },
@@ -99,9 +106,13 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
 
   // The config of the picked set-up. A model that is there already is taken as it is; one that is not is asked
   // of the preparation (wantModel). The voice she runs herself is set in the end by the preparation, when it works.
-  function patchFor({ mind, model, voice, node }, cfg, installed) {
+  function patchFor({ mind, model, voice, node, noMind }, cfg, installed) {
     const patch = { hubDone: true, autoSetup: true };
     if (typeof node === 'boolean') patch.autoNode = node;
+    // "no AI": she answers from her own lines and sends nothing to a provider. Choosing a mind again
+    // turns that back on; a plain "later" (skip without the flag) changes nothing about it.
+    if (noMind === true) patch.noMind = true;
+    else if (cfg.noMind === true && (mind === 'ollama' || mind === 'cloud')) patch.noMind = false;
     if (mind === 'ollama') {
       patch.provider = 'ollama';
       patch.autoMind = true;
@@ -204,6 +215,10 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
   ipcMain.handle('hub:voiceFallback', (_e, engine) => (typeof applyVoiceFallback === 'function'
     ? applyVoiceFallback(String(engine || ''))
     : { ok: false, error: 'unavailable' }));
+  // Her personality file (personality.js): what the page shows, what it saves and the reset. Saving
+  // pushes the new prompt to the overlay at once, so the next answer is already in her new voice.
+  ipcMain.handle('hub:personalitySave', (_e, text) => (personality ? personality.save(text) : { ok: false, error: 'missing' }));
+  ipcMain.handle('hub:personalityReset', () => (personality ? personality.reset() : { ok: false, error: 'missing' }));
   ipcMain.handle('hub:apply', (_e, choice) => apply(choice));
   ipcMain.handle('hub:retry', () => {
     provision.run();
@@ -258,6 +273,7 @@ function createHub({ BrowserWindow, ipcMain, shell, clipboard, provision, config
 
   return {
     show, isOpen: () => Boolean(win && !win.isDestroyed()), window: () => win, state, preview, apply, patchFor,
+    personality: Boolean(personality),
     // (the measurement began or ended)
     tuneChanged: () => { if (mind) send('hub:tune', mind.status()); },
   };
