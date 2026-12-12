@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "id": "starter-violet-static",
+  "name": "Violet Static",
+  "version": "1.0",
+  "author": "Capri",
+  "description": "Violet and electric blue, close to her glitch.",
+  "kind": "palette",
+  "permissions": [
+    "appearance"
+  ],
+  "palette": {
+    "hue": 0.75,
+    "mix": 0.62,
+    "sat": 1,
+    "val": 1,
+    "rim": [
+      0.5,
+      0.16,
+      0.95
+    ],
+    "fx": {
+      "red": "#a45bff",
+      "violet": "#22e4ff"
+    }
+  }
+}

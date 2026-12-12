@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "starter-chrome-amber",
+  "name": "Chrome Amber",
+  "version": "1.0",
+  "author": "Capri",
+  "description": "Warm amber and burnt orange, like a workshop lamp.",
+  "kind": "palette",
+  "permissions": ["appearance"],
+  "palette": {
+    "hue": 0.09,
+    "mix": 0.5,
+    "sat": 1,
+    "val": 1,
+    "rim": [0.92, 0.56, 0.12],
+    "fx": {
+      "red": "#ffb347",
+      "violet": "#ff5a1f"
+    }
+  }
+}

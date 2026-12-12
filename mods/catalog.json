@@ -1,0 +1,42 @@
+{
+  "format": 1,
+  "updated": "2026-12-10",
+  "entries": [
+    {
+      "id": "starter-night-city",
+      "name": "Night City Red",
+      "version": "1.0",
+      "author": "Capri",
+      "kind": "palette",
+      "description": "Her own red and violet, kept as a mode you can edit and share.",
+      "file": "bundled/starter-night-city.capri-mod"
+    },
+    {
+      "id": "starter-neon-mint",
+      "name": "Neon Mint",
+      "version": "1.0",
+      "author": "Capri",
+      "kind": "palette",
+      "description": "A cold mint and cyan pair for a quiet, clean desktop.",
+      "file": "bundled/starter-neon-mint.capri-mod"
+    },
+    {
+      "id": "starter-chrome-amber",
+      "name": "Chrome Amber",
+      "version": "1.0",
+      "author": "Capri",
+      "kind": "palette",
+      "description": "Warm amber and burnt orange, like a workshop lamp.",
+      "file": "bundled/starter-chrome-amber.capri-mod"
+    },
+    {
+      "id": "starter-violet-static",
+      "name": "Violet Static",
+      "version": "1.0",
+      "author": "Capri",
+      "kind": "palette",
+      "description": "Violet and electric blue, close to her glitch.",
+      "file": "bundled/starter-violet-static.capri-mod"
+    }
+  ]
+}

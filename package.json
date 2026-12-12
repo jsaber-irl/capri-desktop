@@ -1,6 +1,6 @@
 {
   "name": "capri-desktop",
-  "version": "2.9.4",
+  "version": "2.9.5",
   "description": "Capri, the Project Capricorn construct, living on your desktop and narrating what Claude Code is doing.",
   "author": {
     "name": "jsaber and contributors",
@@ -123,6 +123,10 @@
       {
         "from": "build/mac-update-helper.sh",
         "to": "mac-update-helper.sh"
+      },
+      {
+        "from": "mods",
+        "to": "mods"
       },
       {
         "from": "src/main/chatterbox-server.py",

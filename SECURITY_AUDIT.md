@@ -586,3 +586,71 @@ synthesis timeout ran against fakes, not a real input device or engine; and the 
 were driven by fake PowerShell and `winget` helpers. Automated tests confirm validation, wiring and
 state logic — they are not cross-platform runtime proof, and none of the above should be described
 as verified on a physical machine.
+
+## 2.9.5 pass: starter mods and the colour export
+
+`mods/bundled/` adds four data-only palette files (Night City Red, Neon Mint, Chrome Amber, Violet
+Static). `data-mods.js` reads that folder through the existing `inspect()` path, so every starter file
+passes the same `validateMod()` rules as an imported one (strict key allow-list, `format: 1`, id and
+name patterns, numeric palette bounds, six-digit FX colours, `appearance` as the only permission) and a
+file that fails is silently left out of the list rather than surfaced. `bundled()` returns only the id,
+name, version, description, kind, preview from `modPreview()` and an `installed` flag — no path and no
+raw palette reaches the renderer. `installBundled()` rejects an id that does not match
+`^[a-z0-9][a-z0-9-]{0,47}$`, so no `../` or absolute name can be composed, refuses a file that is not
+there, and then calls the ordinary `import()`, which keeps the duplicate rule, the `.backup-*` copy and
+the manifest source tracking. The starter folder is never written to; the test asserts its listing is
+unchanged after an install.
+
+Main exposes the two operations as `mods:bundled` and `mods:install-bundled`, both behind the
+trusted-overlay check, and enabling a copy reuses `setEnabled()`, which reads and re-validates the
+installed file before it can be active. The packaged build copies the folder through
+`extraResources`, so the same read-only file set is used outside the sources. Creating a colour mode
+now accepts optional `hue`, `mix`, `sat` and `val` numbers; Main clamps each to a finite number, the
+factory clamps them again to 0–1.5, and the finished file still goes through `validateMod()`.
+
+**Verification status.** `tests/data-mods.test.js` covers the starter listing, the skipped broken and
+misnamed files, the install, the untouched starter folder, the rejected ids and the four shipped
+files. `npm run lang:audit` still exits 0 with the three new label sets. Not verified in this pass: no
+Electron window was opened, so the new starter section, its previews and the **Install** and
+**Export…** buttons were not seen on screen, and no packaged build was made, so the
+`extraResources` copy was not exercised.
+
+## 2.9.5 pass: the mods directory window
+
+`mods/catalog.json` is read-only data and is reviewed as such: a 256 KB file limit, a format number, an
+allow-listed root key set (`format`, `updated`, `entries`), at most 100 entries with unique ids, and an
+allow-listed entry key set. Each entry names exactly one source. A relative file must stay inside the
+catalog folder: absolute paths, backslashes, empty, `.` and `..` parts, and anything but `.capri-mod`
+are refused, and the resolved path is checked again against the folder before it is read. A remote
+source must be `https:` with a host and no credentials. A local file is validated with `validateMod()`
+against the running platform before `modPreview()` draws anything, and an entry whose file fails or
+whose id differs from the file's id is listed without a preview rather than trusted. No path ever
+reaches the window: `list()` returns the id, name, version, author, description, kind, source flag,
+validated preview, installed flag and your stars.
+
+`mods-window.js` follows the game-window shape: its own `BrowserWindow` with `contextIsolation`, no
+`nodeIntegration`, `sandbox: true`, and a page limited by CSP to `'self'` and `capri:` (images may also
+be `data:` for an embedded accessory PNG). `mods-preload.js` exposes four calls and nothing else. The
+list, install and rate channels accept only the window's own main frame or the trusted overlay;
+`mods:directory-close` accepts only the window. The window performs no install: Main supplies
+`install` and `rate`, and Main writes the mods folder, the config and the tray exactly as it does for
+an import from the Mods tab.
+
+A remote entry goes through `fetchModBytes()`: the URL is re-validated, `fetch` runs with a 20-second
+abort limit, a non-2xx answer fails, `response.url` is checked so a redirect cannot land on
+`http:`, and both the declared `content-length` and the received length are bounded to 512 KB (the
+same limit the importer applies). Main then writes the bytes to an exclusively created 0600 temporary
+file, calls the ordinary `import()`, which validates the schema and refuses a platform mismatch, and
+removes the file in a `finally` block. The catalog itself is never written to. Stars are stored in
+`mods/ratings.json` (0600, atomic rename) and validated on read: only integer 1–5 values under a valid
+mod id are kept, and a damaged file reads as no ratings.
+
+**Verification status.** `tests/mods-catalog.test.js` covers the schema refusals (unknown keys, both or
+no source, `http:` and credentialed addresses, `../` and absolute paths, duplicate ids, an unknown
+kind), the shipped catalog (four entries, each with a validated preview and a resolved file), the
+mismatched-id case, the ratings store (write, reload, clear, refusals, 0600 mode, damaged file) and the
+download refusals (non-HTTPS, credentialed URL, HTTP error, insecure redirect, empty body, oversized
+declared and received body). Every download test used an injected `fetch`, so no network was used. Not
+verified in this pass: no Electron window was opened, so the directory page, its previews, its stars and
+its buttons were not seen on screen; no packaged build was made, so the `mods/catalog.json` copy in the
+resources was not exercised; and no real HTTPS mod host was used, so a live download was not run.

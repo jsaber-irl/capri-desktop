@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "starter-night-city",
+  "name": "Night City Red",
+  "version": "1.0",
+  "author": "Capri",
+  "description": "Her own red and violet, kept as a mode you can edit and share.",
+  "kind": "palette",
+  "permissions": ["appearance"],
+  "palette": {
+    "hue": 0.968,
+    "mix": 0.6,
+    "sat": 1,
+    "val": 1,
+    "rim": [0.48, 0.24, 1],
+    "fx": {
+      "red": "#ff2152",
+      "violet": "#7b3dff"
+    }
+  }
+}

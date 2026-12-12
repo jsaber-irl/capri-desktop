@@ -444,3 +444,54 @@ test('P1 documentation is English and the remote implementation is explicitly de
   assert.match(matrix, /Data-only palette and accessory mods/);
   assert.match(matrix, /Experimental\/Deferred/);
 });
+
+test('starter mods are listed from a read-only folder and install as normal modes', (t) => {
+  const dir = fixture(t);
+  const bundledDir = path.join(dir, 'bundled');
+  const userData = path.join(dir, 'user');
+  fs.mkdirSync(bundledDir, { recursive: true });
+  fs.mkdirSync(userData, { recursive: true });
+  const write = (id) => fs.writeFileSync(path.join(bundledDir, `${id}.capri-mod`), JSON.stringify({
+    format: 1, id, name: `Starter ${id}`, version: '1.0', kind: 'palette',
+    permissions: ['appearance'],
+    palette: { hue: 0.5, mix: 0.6, fx: { red: '#22ccff', violet: '#3355ff' } },
+  }));
+  write('starter-one');
+  write('starter-two');
+  // a broken file and a misnamed one are never offered
+  fs.writeFileSync(path.join(bundledDir, 'broken.capri-mod'), '{not json');
+  fs.writeFileSync(path.join(bundledDir, 'renamed.capri-mod'), JSON.stringify({
+    format: 1, id: 'other', name: 'Other', palette: {},
+  }));
+
+  const mods = createDataMods({ userData, platform: 'linux', bundledDir });
+  const starter = mods.bundled();
+  assert.deepEqual(starter.map((item) => item.id), ['starter-one', 'starter-two']);
+  assert.ok(starter.every((item) => item.installed === false && item.preview?.kind === 'palette'));
+
+  assert.equal(mods.installBundled('starter-one').id, 'starter-one');
+  assert.equal(mods.setEnabled('starter-one', true).enabled, true);
+  assert.equal(mods.bundled().find((item) => item.id === 'starter-one').installed, true);
+  assert.equal(mods.list().length, 1);
+
+  assert.deepEqual(
+    fs.readdirSync(bundledDir).sort(),
+    ['broken.capri-mod', 'renamed.capri-mod', 'starter-one.capri-mod', 'starter-two.capri-mod'],
+    'the starter folder is never written to',
+  );
+  assert.throws(() => mods.installBundled('../escape'), /Invalid mod id/);
+  assert.throws(() => mods.installBundled('missing'), /not available/);
+});
+
+test('the starter colour modes that ship with her are valid palettes', (t) => {
+  const dir = fixture(t);
+  const mods = createDataMods({
+    userData: path.join(dir, 'user'),
+    platform: 'linux',
+    bundledDir: path.join(__dirname, '..', 'mods', 'bundled'),
+  });
+  const starter = mods.bundled();
+  assert.equal(starter.length, 4);
+  assert.ok(starter.every((item) => item.kind === 'palette' && item.preview?.kind === 'palette'));
+  assert.ok(starter.every((item) => item.installed === false));
+});

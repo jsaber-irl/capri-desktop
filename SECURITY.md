@@ -196,6 +196,28 @@ snapshots are local user-data files and are not encrypted or included in Capri's
 An HTTPS accessory image remains a separate opt-in network feature; changing its dimensions or
 position does not download or upload the image.
 
+The mods directory window shows a curated catalog and never installs on its own. `mods/catalog.json`
+is read-only data with a strict schema: at most 100 entries, unique ids, an allow-listed key set, and
+exactly one source per entry — a relative `.capri-mod` inside the catalog folder (no absolute path, no
+`.`/`..` part, no other extension) or an HTTPS address without credentials. A local file is validated
+with the same schema an import uses before its preview is drawn, and the install goes through the
+ordinary import. A remote entry is downloaded by `fetchModBytes()`: HTTPS only, a redirect to a
+non-HTTPS address is refused, a declared or received size above 512 KB is refused, a 20-second limit
+ends a hanging request, the bytes go to a private temporary file (0600, exclusive creation) and then
+through the same validation and import, and the file is removed whatever happens. The download is a
+network request to the host named in the catalog, so that host sees the request and your IP address;
+nothing is sent with it. Stars are yours: `mods/ratings.json` (0600) in her data folder, never sent,
+and the window's list, install and rate channels accept only the trusted directory window or the
+trusted overlay.
+
+Starter mods are read only. `mods/bundled/` holds the four colour sets that ship with her:
+`bundled()` validates each file with the schema an imported mod must pass and returns only a name, a
+preview and an install flag, never a path, and a file that fails validation is left out of the list
+instead of being offered. `installBundled()` accepts only an id matching the strict id pattern,
+refuses a missing or escaped name, and copies the file into the user's mods folder through the normal
+import, so the usual validation, backup and manifest rules apply. Nothing is downloaded, the starter
+folder is never written to, and a copy becomes an installed mode like any other.
+
 Appearance skins are data only as well. A `.capri-skin` file holds one to eight embedded PNG layers
 drawn at the sprite's own size, and `skins.js` validates every field before anything is installed: a
 strict key allow-list, 1–8 layers, each an embedded PNG of exactly 240×420 pixels (signature and

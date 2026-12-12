@@ -30,6 +30,8 @@ capri-desktop/
 │   └── mac-update-helper.sh Fixed macOS bundle staging and rollback helper
 ├── docs/                   Screenshots and feature illustrations
 ├── hooks/                  Claude Code, Codex, Antigravity, OpenCode and Freebuff hooks
+├── mods/                   Local `.capri-mod` files; `bundled/` holds the four starter colour sets that ship with her
+│   └── catalog.json        The curated list the directory window shows (data only, read-only)
 ├── scripts/                Development, setup, demo, release, and hook-install scripts
 │   ├── create-update-manifest.js  Asset hashing and Ed25519 manifest signing in CI
 │   ├── generate-update-key.js      Offline Ed25519 key-pair generator
@@ -57,6 +59,8 @@ capri-desktop/
 │   │   ├── privacy-tools.js Local Markdown import/export, inventory, retention, deletion receipts and purge
 │   │   ├── screen-memory.js One explicit screenshot, its index entry and orphan detection
 │   │   ├── data-window.js  Data-management window, folder dialogs and guarded IPC
+│   │   ├── mods-catalog.js Curated catalog reader, local star ratings and the bounded HTTPS mod download
+│   │   ├── mods-window.js  Mods directory window, previews, stars and its sender-checked IPC
 │   │   ├── draw-window.js  Drawing window, validated local files and autosave
 │   │   ├── editor-window.js  Local Finder-like file browser, text editor, image editor and PDF reader
 │   │   ├── computer-control.js  Permission-gated primary-screen capture, cursor overlay, and click adapter
@@ -117,6 +121,7 @@ capri-desktop/
 │   │   ├── chess.html / chess-ui.js / chess.css  Chess board, history navigation and orientation
 │   │   ├── game.html / game.js / game.css        Tic-tac-toe, Connect Four, rock-paper-scissors, 2048 and Pong game windows
 │   │   ├── game-commands.html / .js / .css        Per-game command profiles and the reaction switch
+│   │   ├── mods-directory.html / .js / .css       Curated mods directory: previews, stars and one button per mode
 │   │   ├── editor.html / editor.js / editor.css  Finder-like file browser, text reader/editor, image editor and PDF page viewer
 │   │   ├── action-journal.html / .js / .css        Read-only action journal with outcome filters and search
 │   │   ├── computer-control.html / .js / .css     Compact live preview, target proposal, and control panel
@@ -137,6 +142,7 @@ capri-desktop/
 │   ├── computer-control-confirm-preload.js  Allow/refuse access to the one pending click plan
 │   ├── games-preload.js     Local-game window API
 │   ├── game-commands-preload.js  Per-game command window API
+│   ├── mods-preload.js      Mods directory window API (list, install, rate, close)
 │   ├── version-preload.js   Narrow update-window API
 │   ├── hub-preload.js       Settings-window API
 │   ├── terminal-preload.js  Terminal-window API
@@ -152,6 +158,31 @@ Some platform helpers are JavaScript, PowerShell, or Python. Files are grouped b
 feature rather than by UI screen alone.
 
 ### Data mods and mode editing
+
+### The mods directory window
+
+`mods-catalog.js` reads `mods/catalog.json` (read only, at most 256 KB, at most 100 entries) with a
+strict schema: an allow-listed key set, a format number, unique ids, and exactly one source per entry
+— a relative `.capri-mod` inside the catalog folder, or an HTTPS address without credentials. A path
+that leaves the folder, an absolute path, a `.`/`..` part or a non-`.capri-mod` name is refused. Each
+entry's local file is validated with the same `validateMod()` an import uses, and its card preview
+comes from `modPreview()`, so a file that fails or whose id differs from its entry is listed without a
+picture. `mods-window.js` is the window itself, built like the game windows: its own page, the narrow
+`mods-preload.js`, one snapshot per load, and `mods:directory-install` / `mods:directory-rate` behind
+the trusted-sender check. It installs nothing itself: Main passes `install` and `rate`, and Main owns
+the mods folder, the import and the configuration. A shipped entry installs from its own file; an
+entry with an address goes through `fetchModBytes()` — HTTPS only, a redirect to anything else is
+refused, a declared or real size above 512 KB is refused, a 20-second limit stops a hanging request —
+then the bytes go to a private temporary file, through the normal import, and the file is removed
+whatever happens. Stars live in `mods/ratings.json` (0600) and are local: 0 clears a rating.
+
+`data-mods.js` also serves the starter modes that ship in `mods/bundled/` (beside the sources, or in
+the packaged resources): `bundled()` validates each file with the import schema and returns a name, a
+validated preview and an `installed` flag, never a path; `installBundled()` takes only a strict id and
+hands the file to the normal import, so it lands in the user's mods folder with the same validation,
+backup and manifest rules. The starter folder is read only, and a file that fails validation is left
+out of the list. The Mods tab shows them with the same `modPreview()` card and one **Install**
+button, and a colour mode has an **Export…** button beside **Edit** and **Remove**.
 
 `data-mods.js` validates `.capri-mod` data, stores the active mod manifest, applies edits, and keeps
 up to 50 previous file versions per mod under the user's `mods/.history/<id>/` directory. Its

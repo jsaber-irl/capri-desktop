@@ -335,7 +335,7 @@ function resolveRelativeAccessory(sourceFile, source, fsx) {
   return `data:image/png;base64,${bytes.toString('base64')}`;
 }
 
-function createDataMods({ userData, platform = process.platform, fsx = fs, homeDir = os.homedir(), projectModsDir = null } = {}) {
+function createDataMods({ userData, platform = process.platform, fsx = fs, homeDir = os.homedir(), projectModsDir = null, bundledDir = null } = {}) {
   if (!userData) throw new Error('A user-data directory is required.');
   const dir = path.join(userData, 'mods');
   const manifestFile = path.join(dir, 'manifest.json');
@@ -490,6 +490,42 @@ function createDataMods({ userData, platform = process.platform, fsx = fs, homeD
       }
     }
     return mods.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  // The starter mods that ship with Capri, read from a folder that is never written to. Each one
+  // passes the same rules as an imported file, so a broken or edited starter file is left out of
+  // the list instead of offered; `installed` says whether you already have that id.
+  function bundled() {
+    if (!bundledDir || !fsx.existsSync(bundledDir)) return [];
+    const installedIds = new Set(list().filter((item) => !item.problem).map((item) => item.id));
+    const starter = [];
+    for (const name of fsx.readdirSync(bundledDir).filter((item) => item.endsWith('.capri-mod'))) {
+      try {
+        const mod = inspect(path.join(bundledDir, name));
+        if (name !== `${mod.id}.capri-mod`) continue;
+        starter.push({
+          id: mod.id,
+          name: mod.name,
+          version: mod.version || '',
+          description: mod.description || '',
+          kind: mod.kind,
+          installed: installedIds.has(mod.id),
+          preview: modPreview(mod),
+        });
+      } catch {}
+    }
+    return starter.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  // Copies one starter mode into the user's mods folder through the normal import: the same
+  // validation, the same backup rule, and no file is taken from a path the user typed.
+  function installBundled(id) {
+    const modId = String(id || '');
+    if (!GOOD_ID.test(modId)) throw new Error('Invalid mod id.');
+    if (!bundledDir) throw new Error('No starter mods are available in this build.');
+    const file = path.join(bundledDir, `${modId}.capri-mod`);
+    if (!fsx.existsSync(file)) throw new Error('That starter mod is not available.');
+    return importMod(file);
   }
 
   function duplicateIdentity(mod) {
@@ -724,18 +760,26 @@ function createDataMods({ userData, platform = process.platform, fsx = fs, homeD
     return { id: `${prefix}-${slug}-${crypto.randomBytes(3).toString('hex')}`.slice(0, 48), name: safeName };
   }
 
+  // A palette mode of your own: the two effect colours, plus the hue, mix, saturation and
+  // brightness you set by hand when you give one. Every number is clamped to the range the format
+  // accepts, so a slider can only produce a valid palette; the file is then validated again.
   function createPaletteMode(name, colors = {}) {
     const uniqueName = ensureModeNameAvailable(name);
     const identity = newModeIdentity(uniqueName, 'palette');
     const primary = HEX.test(String(colors?.primary || '')) ? colors.primary : '#ff2152';
     const secondary = HEX.test(String(colors?.secondary || '')) ? colors.secondary : '#7b3dff';
+    const palette = {
+      ...hsvFromHex(primary), mix: 0.6, rim: [0.48, 0.24, 1],
+      fx: { red: primary, violet: secondary },
+    };
+    for (const key of ['hue', 'mix', 'sat', 'val']) {
+      const value = Number(colors?.[key]);
+      if (Number.isFinite(value)) palette[key] = Math.min(1.5, Math.max(0, value));
+    }
     return createModeFile({
       format: FORMAT, ...identity, version: '1.0', kind: 'palette',
       description: 'A Capri colour palette.',
-      palette: {
-        ...hsvFromHex(primary), mix: 0.6, rim: [0.48, 0.24, 1],
-        fx: { red: primary, violet: secondary },
-      },
+      palette,
     });
   }
 
@@ -1022,7 +1066,7 @@ function createDataMods({ userData, platform = process.platform, fsx = fs, homeD
     return { ok: true, file: target };
   }
 
-  return { dir, list, findDuplicate, import: importMod, importMusicFolder, importMusicFile, createPaletteMode, createAccessoryMode, createAccessoryUrlMode, createMusicUrlMode, setEnabled, update, history, restore, exportMod, active, musicLibrary, musicSourceForId, uninstall, validate: validateMod };
+  return { dir, list, bundled, installBundled, findDuplicate, import: importMod, importMusicFolder, importMusicFile, createPaletteMode, createAccessoryMode, createAccessoryUrlMode, createMusicUrlMode, setEnabled, update, history, restore, exportMod, active, musicLibrary, musicSourceForId, uninstall, validate: validateMod };
 }
 
 module.exports = { FORMAT, createDataMods, modPreview, validateMod, parseModJson };

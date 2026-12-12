@@ -1122,6 +1122,10 @@ const mods = {
         c.host.setInteractive?.(true);
       }
     }, { primary: true }));
+    root.append(button(k.modsDirectory || 'Mods directory…', () => {
+      c.hide();
+      c.host.modsDirectoryOpen?.();
+    }));
     root.append(buttons(
       button(k.createPaletteMode || 'Create colour mode', () => {
         c.state.createModeType = 'palette';
@@ -1478,6 +1482,9 @@ const mods = {
     }));
     root.append(note(k.importHint || 'Import palette or accessory mods here.', true));
     root.append(modError);
+    // The starter modes she ships with, listed above the ones you installed yourself.
+    const starterRoot = el('div', 'ring__mods ring__starter');
+    root.append(starterRoot);
     const modsRoot = el('div', 'ring__mods');
     root.append(modsRoot);
     const refreshMods = async () => {
@@ -1630,6 +1637,9 @@ const mods = {
           body.append(modeToggle(mod, mod.name + (mod.version ? ` · ${mod.version}` : '')));
           body.append(buttons(
             button(k.edit || 'Edit', () => beginEdit(mod)),
+            button(k.exportMod || 'Export…', async () => {
+              await runModAction(() => c.host.modsExport?.(mod.id));
+            }),
             button(k.removeMod || 'Remove', async () => {
               await runModAction(() => c.host.modsUninstall?.(mod.id));
             }, { danger: true }),
@@ -1652,6 +1662,9 @@ const mods = {
           body.append(modeToggle(mod, mod.name + (mod.version ? ` · ${mod.version}` : '')));
           body.append(buttons(
             button(k.edit || 'Edit', () => beginEdit(mod)),
+            button(k.exportMod || 'Export…', async () => {
+              await runModAction(() => c.host.modsExport?.(mod.id));
+            }),
             button(k.removeMod || 'Remove', async () => {
               await runModAction(() => c.host.modsUninstall?.(mod.id));
             }, { danger: true }),
@@ -1731,6 +1744,32 @@ const mods = {
       if (!paletteMods.length && !appearanceMods.length && !musicMods.length && !skins.length && !brokenMods.length) {
         modsRoot.append(note(k.noMods || 'No mods installed', true));
       }
+      // The starter modes: a real preview each, and one click to copy it into your own mods. Nothing
+      // is downloaded, and an installed one says so instead of offering a second copy.
+      starterRoot.replaceChildren();
+      try {
+        const result = await c.host.modsBundled?.();
+        const starter = Array.isArray(result?.mods) ? result.mods : [];
+        if (starter.length) {
+          starterRoot.append(heading(k.starterMods || 'Starter mods'));
+          starterRoot.append(note(k.starterHint || 'Ready-made modes: no code, no network. Install one to use it.', true));
+          for (const starterMod of starter) {
+            const card = el('div', 'ring__mod-card');
+            const stage = modPreviewStage(starterMod.preview, k);
+            if (stage) card.append(stage);
+            const body = el('div', 'ring__mod-card-body');
+            body.append(el('b', 'ring__mod-card-title', `${starterMod.name}${starterMod.version ? ` · ${starterMod.version}` : ''}`));
+            if (starterMod.description) body.append(note(starterMod.description, true));
+            body.append(button(
+              starterMod.installed ? (k.starterInstalled || 'Installed') : (k.starterInstall || 'Install'),
+              async () => { await runModAction(() => c.host.modsInstallBundled?.(starterMod.id)); },
+              { primary: starterMod.installed !== true, disabled: starterMod.installed === true },
+            ));
+            card.append(body);
+            starterRoot.append(card);
+          }
+        }
+      } catch {}
       c.fit?.();
     };
     refreshMods();

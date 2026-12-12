@@ -1,8 +1,5 @@
-## Her mind
+## Her mods
 
-- **Where her answers come from is asked first**, then which service: **on this PC**, a **free tier**, a **paid** one, **your own address** or **no AI at all**. One list of services, one entry each, with the free ones marked (NVIDIA Build's free key included) and a preset model where there is one.
-- **No AI at all** is a real mode: her chat opens without a model and answers from her own lines, so nothing is sent anywhere. What she does on the computer without a model (music, an app you name, the volume) still works.
-
-## Her personality
-
-- Her character now lives in **personality.md**, edited from **Settings → Main menu → Her personality** or by hand in her data folder, with **Reset to her default**. Her safety rules stay fixed in code and always come after your text.
+- **Four starter colour sets ship with her**: Night City Red, Neon Mint, Chrome Amber and Violet Static. They are data-only `.capri-mod` files in `mods/bundled/`, listed in the **Mods** tab with a real preview, and one click copies and enables one. Nothing is downloaded and the starter folder is never written to.
+- **A mods directory window**: a curated list from `mods/catalog.json`, one card per mode with the same preview, a 1-to-5 star rating of your own, and one button. A mode that travels with her installs from its file; a mode with an HTTPS address is downloaded, size-checked, validated like an import, then installed, and the temporary file is removed. The list is read-only data, and a rating stays in her data folder.
+- **Your own palette can be shared**: each colour mode has an **Export…** button beside **Edit** and **Remove**, and a new colour mode takes the hue, mix, saturation and brightness you give it.

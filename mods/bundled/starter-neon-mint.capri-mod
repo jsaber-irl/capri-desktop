@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "starter-neon-mint",
+  "name": "Neon Mint",
+  "version": "1.0",
+  "author": "Capri",
+  "description": "A cold mint and cyan pair for a quiet, clean desktop.",
+  "kind": "palette",
+  "permissions": ["appearance"],
+  "palette": {
+    "hue": 0.44,
+    "mix": 0.55,
+    "sat": 1,
+    "val": 1,
+    "rim": [0.18, 0.82, 0.74],
+    "fx": {
+      "red": "#3dffb0",
+      "violet": "#1fd6ff"
+    }
+  }
+}

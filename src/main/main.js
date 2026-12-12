@@ -63,6 +63,8 @@ const { createPrivacyTools } = require('./privacy-tools');
 const { createMusicPlayer } = require('./music-player');
 const { createTranslationWindow } = require('./translation-window');
 const { createDataMods } = require('./data-mods');
+const { readCatalog, createRatings, fetchModBytes } = require('./mods-catalog');
+const { createModsWindow } = require('./mods-window');
 const { createSkins } = require('./skins');
 const { createVersionWindow } = require('./version-window');
 const { createUpdateManager } = require('./update-manager');
@@ -172,6 +174,9 @@ function dataModsNow() {
     userData: app.getPath('userData'),
     platform: process.platform,
     projectModsDir: app.isPackaged ? null : path.join(app.getAppPath(), 'mods'),
+    // The starter modes that ship with her: beside the sources, or in the packaged resources.
+    // Read only, and never the folder her installed modes are written to.
+    bundledDir: path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'mods', 'bundled'),
   });
 }
 // Her appearance skins: PNG layers over the mascot, one active at a time (skins.js, data only).
@@ -264,6 +269,74 @@ const gamesWindow = createGamesWindow({ BrowserWindow, ipcMain, screen, lang: ()
 const gameCommandsWindow = createGameCommandsWindow({
   BrowserWindow, ipcMain, preload: path.join(__dirname, '..', 'game-commands-preload.js'), config,
   lang: () => resolveLang(config.load().lang), isOverlay: isOverlaySender,
+});
+// The curated mods: what the directory window lists, the stars you gave, and the one place that
+// installs a catalog entry (a shipped file, or an HTTPS file validated before it touches the disk).
+const modsRatings = createRatings({ userData: app.getPath('userData') });
+const modsCatalogFile = () => path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'mods', 'catalog.json');
+function modsDirectoryEntries() {
+  const installedIds = new Set(dataModsNow().list().filter((item) => !item.problem).map((item) => item.id));
+  const ratings = modsRatings.read();
+  const entries = [];
+  let error = '';
+  try {
+    for (const entry of readCatalog({ catalogFile: modsCatalogFile() }).entries) {
+      entries.push({
+        id: entry.id,
+        name: entry.name,
+        version: entry.version,
+        author: entry.author,
+        description: entry.description,
+        kind: entry.kind,
+        source: entry.file ? 'local' : 'remote',
+        preview: entry.preview,
+        installed: installedIds.has(entry.id),
+        rating: ratings[entry.id] || 0,
+      });
+    }
+  } catch (problem) {
+    error = String(problem?.message || problem).slice(0, 240);
+  }
+  return { entries, error };
+}
+async function installCatalogMod(id) {
+  const modId = String(id || '');
+  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(modId)) throw new Error('Invalid mod id.');
+  const entry = readCatalog({ catalogFile: modsCatalogFile() }).entries.find((item) => item.id === modId);
+  if (!entry) throw new Error('That mod is not in the directory.');
+  let installed;
+  if (entry.file) {
+    // A file that travels with her: the import validates it like any other.
+    installed = dataModsNow().import(entry.file);
+  } else {
+    // A file she may fetch: HTTPS, size-limited, written to a private temporary file, validated by
+    // the same import, and removed whatever happens.
+    const bytes = await fetchModBytes(entry.url);
+    const temp = path.join(app.getPath('temp'), `capri-mod-${Date.now()}-${process.pid}.capri-mod`);
+    fs.writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 });
+    try { installed = dataModsNow().import(temp); }
+    finally { fs.rmSync(temp, { force: true }); }
+  }
+  const mod = dataModsNow().setEnabled(installed.id, true);
+  const active = dataModsNow().active();
+  updateConfig({
+    activeDataMod: active?.paletteId || '',
+    activeAppearanceMod: active?.appearanceId || '',
+  });
+  musicPlayer.refreshLibrary();
+  toOverlay('mods:changed', rendererConfig());
+  rebuildTray();
+  return mod;
+}
+const modsWindow = createModsWindow({
+  BrowserWindow,
+  ipcMain,
+  preload: path.join(__dirname, '..', 'mods-preload.js'),
+  lang: () => resolveLang(config.load().lang),
+  isOverlay: isOverlaySender,
+  list: modsDirectoryEntries,
+  install: installCatalogMod,
+  rate: (id, stars) => modsRatings.rate(id, stars),
 });
 const drawWindow = createDrawWindow({ BrowserWindow, ipcMain, dialog, preload: path.join(__dirname, '..', 'draw-preload.js'), userData: app.getPath('userData'), llm, config: { load: () => { const cfg = config.load(); return { ...llmConfig(cfg), lang: resolveLang(cfg.lang) }; } }, nativeImage, onStarted: () => {
   if (!overlay || overlay.isDestroyed()) return false;
@@ -1589,6 +1662,7 @@ function buildTray() {
   const toolItems = [
     { label: text3('Tableau de dessin…','Drawing board…','Рисование…'), click: () => drawWindow.show() },
     { label: text3('Fichiers…','Files…','Файлы…'), click: () => editorWindow.show() },
+    { label: text3('Annuaire des mods…','Mods directory…','Каталог модов…'), click: () => modsWindow.show() },
   ];
   const voiceModes = [['off', t.voiceOff], ['chat', t.voiceChat], ['all', t.voiceAll]];
   const voiceModeItems = voiceModes.map(([voiceMode, label]) => ({
@@ -2555,6 +2629,29 @@ function registerIpc() {
     ok: true,
     mods: dataModsNow().list().map(modSummary),
   }));
+  ipcMain.handle('mods:bundled', (event) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Access denied.' };
+    try {
+      return { ok: true, mods: dataModsNow().bundled() };
+    } catch (err) { return { ok: false, error: err?.message || String(err) }; }
+  });
+  // One click on a starter mode: it is copied into her mods folder through the normal import, then
+  // enabled like any mode you made yourself (a palette replaces the one in use, as it always does).
+  ipcMain.handle('mods:install-bundled', (event, id) => {
+    if (!trustedOverlay(event)) return { ok: false, error: 'Access denied.' };
+    try {
+      const installed = dataModsNow().installBundled(String(id || ''));
+      const mod = dataModsNow().setEnabled(installed.id, true);
+      const active = dataModsNow().active();
+      updateConfig({
+        activeDataMod: active?.paletteId || '',
+        activeAppearanceMod: active?.appearanceId || '',
+      });
+      toOverlay('mods:changed', rendererConfig());
+      rebuildTray();
+      return { ok: true, mod: modSummary(mod) };
+    } catch (err) { return { ok: false, error: err?.message || String(err) }; }
+  });
   ipcMain.handle('mods:get', (event, id) => {
     if (!trustedOverlay(event)) return { ok: false, error: 'Access denied.' };
     try {
@@ -2569,7 +2666,13 @@ function registerIpc() {
     if (!trustedOverlay(event)) return { ok: false, error: 'Access denied.' };
     try {
       const safeColors = colors && typeof colors === 'object' && !Array.isArray(colors)
-        ? { primary: String(colors.primary || '').slice(0, 20), secondary: String(colors.secondary || '').slice(0, 20) }
+        ? {
+          primary: String(colors.primary || '').slice(0, 20),
+          secondary: String(colors.secondary || '').slice(0, 20),
+          ...Object.fromEntries(['hue', 'mix', 'sat', 'val'].flatMap((key) => (
+            Number.isFinite(colors[key]) ? [[key, Number(colors[key])]] : []
+          ))),
+        }
         : {};
       const mod = dataModsNow().createPaletteMode(String(name || '').slice(0, 80), safeColors);
       updateConfig({ activeDataMod: mod.id });
