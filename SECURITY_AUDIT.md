@@ -654,3 +654,60 @@ declared and received body). Every download test used an injected `fetch`, so no
 verified in this pass: no Electron window was opened, so the directory page, its previews, its stars and
 its buttons were not seen on screen; no packaged build was made, so the `mods/catalog.json` copy in the
 resources was not exercised; and no real HTTPS mod host was used, so a live download was not run.
+
+## 2.9.6 pass: her ears on this computer, her size, her place and her quiet
+
+**Speech on this PC sends nothing.** `src/main/ears-local.js` is the `local` speech engine and the
+only one with no address in it: no `fetch`, no URL, no key. It writes no file itself; `stt.js` writes
+the recording the renderer sent to `os.tmpdir()` with mode 0600, spawns
+`sherpa-onnx-offline` (or the path in `CAPRI_EARS_BIN`) with a bounded argument list built from files
+inside the model folder, waits at most 60 seconds, and deletes the temporary file in a `finally`
+block. A failure is answered with a code — `nomodel`, `nolanguage`, `noaudio`, `noargs`, `nobin`,
+`timeout`, `failed` — and never with a path or a stack trace. The models are read-only input:
+`scanModels()` lists one sub-folder with `tokens.txt` and at least one `.onnx` file, `resolveModel()`
+picks the model Auto uses, and Capri downloads no model on its own. A model file that is missing a
+part makes `cliArgs()` return `null`, so no process is started with half a model.
+
+The renderer side is bounded too: the local engine records through a `ScriptProcessorNode` tap that
+feeds a silent gain (so the tap runs without being heard) and writes one 16 kHz mono WAV with
+`wav.js`; `encodeWav()` clamps every sample into the 16-bit range instead of wrapping, and an empty
+recording becomes a valid empty file rather than a crash. The same messages reach the panel as
+before, so a missing model says so in her own words.
+
+**Her position, her size and her Quiet switch add no capability.** `presence.js` is pure: it reads
+`capri.pos`, the pointer the overlay already polls through `overlay:cursor`, and the window list the
+watcher already collects through `host.windows()`. Riding the pointer and wandering onto a window
+clamp her inside the view, never place her over the pointer, and never move a window. `quiet` gates
+one thing: a panel message marked `life: true` (what she says on her own) is dropped, while an
+answer, a reminder, a permission request and a setup panel still show — `panel.setQuiet()` is a
+separate switch from the menu-open gate (`panel.quiet`) and does not touch it. `onTop` calls
+`setVisibleOnAllWorkspaces` and raises her window; it changes no permission and captures nothing.
+The four orders (`sleep`, `wake`, `quiet`, `loud`) are read by `parsePresence()` in fr/en/ru with a
+six-word limit and a negation guard, so a sentence about sleeping is not an order, and they only
+reach the same switches the tray and the ring already offer.
+
+**Her own moves win over the pointer.** `outOfReach()` in `presence.js` stops the pointer from
+moving her while she teleports, falls, carries one of your windows (`holding`), sits in your hand
+(`dragging`), is hidden, stowed, dormant or a hologram, or is busy with a job, and `HOLD_MS`
+(700 ms) keeps the place her own move gave her after it ends. Two smaller guards came with it: a
+pointer that has not moved no longer rewrites her position on every tick, and a field that a ring
+card focuses takes the keyboard with `preventScroll`, so the tall **More** card opens at its top
+(the size row and the switches) instead of jumping down to the reminder field. None of this adds a
+capability, a capture or an address; it only decides when `capri.pos` may change, and the window she
+carries is still moved only through the existing mover.
+
+**Verification status.** `tests/ears-local.test.js`, `tests/ears-wav.test.js`,
+`tests/presence.test.js` (ten tests), `tests/sizes.test.js` and `tests/ring.test.js` cover the model
+scan and Auto choice, the argument builder, the output parser, the WAV header and clamping, the
+pointer and window seats, the pointer held back during her own moves and the pause after them, the
+Quiet gate, the four orders in three languages and the two size lists. The local speech run used an
+injected `spawn` that printed a result line, so no real sherpa-onnx tool and no real model were
+installed, and no audio device was opened, so the local WAV path was not recorded from a
+microphone. This pass did open the application (`npm run dev`) and looked at it through the
+development capture route: the five sizes changed her size, the ring's **More** card showed the
+**Tiny** to **Giant** row and the **Ride**, **Wander**, **On top** and **Quiet** switches at its top,
+**Quiet** lit and wrote `quiet: true`, **Go to sleep** took her down to her mask, and the **TALK**
+button appeared beside her head with her ears on and the pointer over her. Following a moving
+pointer was not exercised (the real mouse was not moved), the microphone was refused in that
+session (so the **TALK** button was seen, not a recording), and no packaged build was made.
+`npm test` ran the whole suite: 936 tests, 927 passing, 9 skipped, 0 failing.

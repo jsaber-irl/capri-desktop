@@ -12,6 +12,7 @@ import { askedTheme } from './themes.js';
 import { lifeLines } from './lines-life.js';
 import { FORGET_ME } from './bond.js';
 import { parseReminder, parseCancel, parseWhen, clock } from './reminders.mjs';
+import { parsePresence } from './presence.js'; // "go to sleep", "tais-toi", "тихо": an order, not a question
 import '../music-library.js';
 import '../games/commands.js'; // her game command profiles (defaults + yours), read below
 
@@ -23,6 +24,14 @@ const localTrackRequested = (text) => {
   if (!/(?:\b(?:mets?|mettez|jou(?:e|er)|lanc(?:e|er)|démarr(?:e|er)|demarr(?:e|er)|écout(?:e|er)|ecout(?:e|er)|listen(?:\s+to)?|play|put\s+on|start|turn\s+on)\b|(?:включи|поставь|послушай)|хочу\s+послушать)/iu.test(text)) return null;
   const normalized = normalizeTrackText(text);
   return LOCAL_MUSIC.find((track) => normalized.includes(normalizeTrackText(track.title))) || null;
+};
+
+// Her answers to the four orders she takes herself (presence.js PHRASES). Short, in her voice, and
+// in the three languages she speaks: a missing one falls back to English.
+const ORDERS = {
+  fr: { sleep: 'Je vais dormir… réveille-moi quand tu veux.', wake: 'Me revoilà.', quiet: 'Silence, alors. Je reste là.', loud: 'D’accord, je reprends la parole.' },
+  en: { sleep: 'Going to sleep… wake me up when you want.', wake: 'I’m back.', quiet: 'Quiet it is. I’m still here.', loud: 'Right, talking again.' },
+  ru: { sleep: 'Ухожу спать… разбуди, когда захочешь.', wake: 'Я вернулась.', quiet: 'Молчу. Я всё равно здесь.', loud: 'Хорошо, снова говорю.' },
 };
 
 const REMEMBER = 20; // messages she has in mind when answering
@@ -611,6 +620,23 @@ export class Chat {
     if (/^(?:quelle est )?ma version|version de capri|about capri|à propos de capri$/iu.test(String(text).trim())) {
       const version = await this.host.appVersion?.() || 'inconnue';
       this.panel.say({ kind: 'chat', face: 'smug', line: fmt(this.t.version || 'Version {version}.', { version }), hold: 3500 });
+      return;
+    }
+    // "go to sleep", "tais-toi", "тихо": an order she takes herself, before any AI is asked for it
+    // (presence.js). She answers it in her own words, and the app does the rest.
+    const order = parsePresence(text);
+    if (order) {
+      const line = (ORDERS[this.brain.lang] || ORDERS.en)[order];
+      this.turn = 0;
+      this.shown = line;
+      this.remember({ role: 'assistant', content: line });
+      this.panel.stream(line, { done: true });
+      this.panel.setFace(order === 'sleep' ? 'aside' : 'smug');
+      this.onSpokenText?.(line);
+      this.speech?.say(line, { mood: 'calm', kind: 'chat' });
+      this.onOrder?.(order);
+      this.panel.setChatBusy(false);
+      this.sayLater();
       return;
     }
     const id = Date.now();

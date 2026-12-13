@@ -95,6 +95,8 @@ capri-desktop/
 │   │   ├── translation-document.js  Local HTML/Markdown/text translation and preview building
 │   │   ├── active-page.js / active-page.ps1  Read-only active browser tab detection
 │   │   ├── stt.js / tts.js  Speech recognition and synthesis
+│   │   ├── ears-local.js    Her own ears: sherpa-onnx model families, the folder scan, the Auto picker and one local run
+│   │   ├── sizes.js         Her five sizes, Tiny to Giant (the tray and the ring read this list)
 │   │   ├── voice-settings.js  Validated pitch, speed, robot, glitch and layer settings
 │   │   ├── voice-diagnostics.js  Bounded voice health record: engine, cache, speeds, 20 failure codes
 │   │   ├── diagnostics.js   Capability report, including the voice block
@@ -110,7 +112,9 @@ capri-desktop/
 │   │   │   ├── lines.js     Her lines in French, English and Russian, and each assistant's own wording
 │   │   │   ├── hands.js     Window and message actions
 │   │   │   ├── eyes.js      Screen-vision flow
-│   │   │   ├── ears.js      Voice input and conversation flow
+│   │   │   ├── ears.js      Voice input and conversation flow, and the local WAV path
+│   │   │   ├── wav.js       A recording written as a 16 kHz mono WAV for the local models
+│   │   │   ├── presence.js  Sizes, riding the pointer, wandering onto a window, the Quiet gate and the four orders
 │   │   │   ├── reminders.mjs Reminders and timer scheduling
 │   │   │   ├── ring*.js     Circular menu and its UI
 │   │   │   ├── nav-keys.js  Keyboard decisions, group walking and focus trap for the hub and the ring
@@ -575,6 +579,41 @@ microphone cleanly and explain it in fr/en/ru. `speech.js` bounds a synthesis st
 **My voice** screen writes `ttsEngine` through `prepare:voice` and records `voiceFirstDone`, so the
 question is asked once.
 
+### Her ears on this computer
+
+`ears-local.js` is the one speech engine with no address in it: `MODELS` names the three families
+(Parakeet TDT 0.6B for English, the v3 model for 25 European languages, SenseVoice for Chinese,
+Japanese, Korean, Cantonese and English), `scanModels()` reads her `ears-models` folder and counts a
+sub-folder with `tokens.txt` and at least one `.onnx` file as one installed model, and
+`resolveModel()` answers what **Auto** picks: the installed model that covers the language, the
+narrowest list first, with `nomodel` and `nolanguage` as answers rather than exceptions.
+`cliArgs()` builds the flags of `sherpa-onnx-offline` by finding the encoder, decoder and joiner by
+name, `parseOutput()` reads the `"text"` line of its output, and `transcribe()` runs it once per
+recording with a timeout and its own error codes (`nomodel`, `nolang`, `noaudio`, `noargs`,
+`nobin`, `timeout`, `failed`). `stt.js` routes the `local` engine there: it writes the recording to
+`os.tmpdir()` with mode 0600, reads the answer and deletes the file in a `finally`. The overlay
+records differently for this engine: `ears.js` taps the microphone as numbers and `wav.js`
+turns them into one 16 kHz mono WAV (`encodeWav`, `downsample`, `pcmToWav`), because a local model
+reads WAV and nothing else. The **TALK** button in `index.html` does what `Ctrl+Alt+Space` does.
+
+### Her size, her place and her quiet
+
+`presence.js` holds the pure parts of the five sizes and the three behaviours around them:
+`SIZES`, `sizeFor` and `scaleFor`; `ridePoint` puts her feet beside the pointer, clamped inside the
+screen; `seatBetween` picks one of your open windows and puts her on its top edge; `quietAllows`
+says what the **Quiet** switch silences (`life` only — an answer, a reminder and an alert still
+come through); and `PHRASES`/`parsePresence` read the four orders she takes herself (`sleep`,
+`wake`, `quiet`, `loud`) in fr/en/ru, with a six-word limit and a negation guard so "I can't
+sleep" is not an order. The `Presence` class moves `capri.pos` from the pointer the app already
+polls and asks `host.windows()` for a seat, at most every 250 ms for the pointer and once a minute
+for a window. `outOfReach()` holds the pointer back while she teleports, falls, carries one of your
+windows (`holding`), sits in your hand (`dragging`), is hidden or asleep, or is busy with a job, and
+`HOLD_MS` (700 ms) keeps the place her own move gave her for a moment after it ends; a pointer that
+has not moved no longer writes her position again on every tick. `sizes.js` carries the same five numbers for the tray, and `tests/sizes.test.js`
+keeps the two lists equal. `panel.js` gates `life: true` messages on `setQuiet()`, `chat.js` runs
+`parsePresence` before any provider is asked (its four answers are in `ORDERS`, fr/en/ru), and
+`main.js` writes `quiet` from `Ctrl+Alt+P`, the tray and the ring.
+
 ### Tray menu, the hub and the keyboard
 
 `tray-sections.js` describes the six sections and their order and adds one separator between them,
@@ -588,8 +627,9 @@ exists. In the renderer, `nav-keys.js` holds the keyboard decisions as pure func
 the hub traps Tab inside its document, moves arrows and Home/End inside a group, activates with
 Enter or Space and sends Escape to the armed action, then the open panel, then the window; the ring
 uses arrows and Home/End to change sector, Enter to open it, lets forms keep their own keys and is
-one tab stop with `aria-current`. Both styles add an amber `:focus-visible` outline, and neither
-removes it.
+one tab stop with `aria-current`. A field a card focuses takes the keyboard with
+`preventScroll`, so a tall card opens at its top instead of jumping down to that field. Both styles
+add an amber `:focus-visible` outline, and neither removes it.
 
 ### Tests and scripts
 

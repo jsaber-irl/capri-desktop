@@ -19,6 +19,7 @@ import { Eyes } from './eyes.js';
 import { Rhythm } from './rhythm.js';
 import { Hands } from './hands.js';
 import { Ears } from './ears.js';
+import { Presence } from './presence.js';
 import { Pc } from './pc.js';
 import { Reminders, clock } from './reminders.mjs';
 import { Bond } from './bond.js';
@@ -349,6 +350,9 @@ async function boot() {
   const onChip = () => Boolean(chip.visible && mouse && chip.contains(mouse.x, mouse.y, 0));
   let onHer = false; // the pointer is on her body (as of the last refreshHit)
   let ring = null; // her circular menu (below): while it's open the whole overlay takes clicks
+  // Where she is and how loud she is: riding the pointer, wandering onto a window, her Quiet switch
+  // (presence.js). Made here, before the pointer loop below reads it; configured from her config.
+  const presence = new Presence({ host, capri, panel });
   const refreshHit = () => {
     onHer = false;
     if (capri.dragging || ring?.open) return setInteractive(true);
@@ -387,12 +391,31 @@ async function boot() {
       }, 400);
     }
   };
+  // Her hover TALK button: while her ears are on, the pointer resting on her offers one click that
+  // starts press-to-talk, so talking to her does not need the keyboard (the shortcut still works).
+  const talkEl = document.getElementById('talk');
+  const TALK_LABEL = { en: 'TALK', fr: 'PARLER', ru: 'ГОВОРИ' };
+  let earsRef = null; // her ears are made further down: the button reads them through this, never directly
+  const placeTalk = () => {
+    if (!talkEl) return;
+    const show = earsRef?.enabled === true && onHer && !capri.hidden && !capri.dormant && !ring?.open && !chip.visible;
+    talkEl.hidden = !show;
+    if (!show) return;
+    const head = capri.head();
+    talkEl.style.transform = `translate3d(${Math.round(head.x + 26 * capri.scale)}px, ${Math.round(head.y - 24 * capri.scale)}px, 0)`;
+  };
+  talkEl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    earsRef?.toggle();
+    placeTalk();
+  });
   let lastMove = 0;
   window.addEventListener('mousemove', (e) => {
     lastMove = performance.now();
     mouse = { x: e.clientX, y: e.clientY };
     refreshHit();
     hoverChip();
+    placeTalk();
     // tickling her, patting her head, shaking the pointer about, resting it by her (heart.js)
     heart.moved(mouse.x, mouse.y, performance.now(), onHer);
     if (!capri.hidden && capri.stance !== 'fall') {
@@ -405,6 +428,7 @@ async function boot() {
     mouse = null;
     refreshHit();
     hoverChip();
+    placeTalk();
   });
   // Where the pointer really is, every couple of seconds: if it moved over her window and no
   // mousemove came, the hook that brings it to her is gone (Windows drops it without a word, after
@@ -416,6 +440,7 @@ async function boot() {
     const at = await host.cursor().catch(() => null);
     const before = seen;
     seen = at;
+    presence.tick(performance.now(), at ? { x: at.x, y: at.y } : null); // riding the pointer, or a window
     const now = performance.now();
     // the pointer is on her window and she isn't clickable (its moves stopped reaching her): she is now
     if (at?.inside && !interactive && now - lastMove > WATCH_MS) {
@@ -661,7 +686,16 @@ async function boot() {
   rhythm.configure(config.gamingMode === true ? { ...config, rhythm: false } : config);
   // Ears: you talk, she writes it down and answers (ears.js, stt.js); speech.js reads her answer out.
   const ears = new Ears({ host, capri, panel, voice, brain, speech });
+  earsRef = ears;
   ears.configure(config);
+  // Riding the pointer, a seat on one of your windows, the Quiet switch: one tick per pointer check,
+  // and the same switch from the tray, the ring and chat.
+  presence.configure(config);
+  chat.onOrder = (order) => {
+    if (order === 'sleep') capri.doze();
+    else if (order === 'wake') capri.wake();
+    else if (order === 'quiet' || order === 'loud') host.setConfig({ quiet: order === 'quiet' });
+  };
   ears.onTranscript = (text) => {
     if (callActive) {
       host.callTranscript('user', text, true);
@@ -943,6 +977,10 @@ async function boot() {
     hands.configure(cfg);
     rhythm.configure(cfg.gamingMode === true ? { ...cfg, rhythm: false } : cfg).catch(() => {});
     ears.configure(cfg);
+    presence.configure(cfg);
+    presence.setQuiet(cfg.quiet === true); // the Quiet switch: her own small talk stops (panel.js)
+    if (talkEl) talkEl.textContent = TALK_LABEL[cfg.lang] || TALK_LABEL.en;
+    placeTalk();
     pc.configure(cfg.gamingMode === true ? { ...cfg, pcReact: false } : cfg);
     reminders.sync(cfg.reminders);
     host.senseState({ eyes: eyes.enabled, ears: ears.enabled, listening: false });
@@ -1103,11 +1141,27 @@ async function boot() {
       const cfg = await host.getConfig();
       const engine = await guide.ask({
         config: true, face: 'look', line: te.setup, quote: te.setupHow,
-        actions: [...['groq', 'openai', 'custom'].map((id) => ({ id, label: te.engines[id], primary: id === cfg.sttEngine })), { id: 'later', label: te.later }],
+        actions: [...['local', 'groq', 'openai', 'custom'].map((id) => ({ id, label: te.engines[id], primary: id === cfg.sttEngine })), { id: 'later', label: te.later }],
       });
       if (!engine || engine === 'later') return;
       const choice = { engine };
-      if (engine === 'custom') {
+      if (engine === 'local') {
+        // Her own ears: one of the models really installed in her folder, or Auto. Main reads the
+        // folder (ears-local.js) and says what it found instead of pretending a model is there.
+        const found = await host.earsModels?.().catch(() => null);
+        const installed = found?.installed || [];
+        const at = await guide.ask({
+          config: true, face: 'look', line: te.model,
+          quote: installed.length ? `${te.modelsFolder}: ${found.dir}` : te.noModel,
+          actions: [
+            { id: 'auto', label: te.modelAuto, primary: (cfg.earsModel || 'auto') === 'auto' },
+            ...installed.map((model) => ({ id: model.id, label: model.name, primary: model.id === cfg.earsModel })),
+            { id: 'later', label: te.later },
+          ],
+        });
+        if (!at || at === 'later') return;
+        choice.model = at;
+      } else if (engine === 'custom') {
         const g = await guide.askText({ config: true, face: 'look', line: te.url, quote: te.urlHow, placeholder: cfg.sttUrl || 'http://127.0.0.1:8000/v1', actions: cfg.sttUrl ? [{ id: 'skip', label: te.skip }] : [] });
         if (!g) return;
         if (g.text) choice.url = g.text;
@@ -1442,6 +1496,9 @@ async function boot() {
         break;
       case 'pushToTalk': // the shortcut (main.js), or the mic button
         ears.toggle();
+        break;
+      case 'sleep': // "go to sleep" (the tray, the ring, or what you told her): down to her mask
+        capri.doze();
         break;
       case 'feel': // --dev: as if you'd sent her this message (her feelings only), or a reaction / an event
         if (cmd.text) heart.feel(cmd.text);

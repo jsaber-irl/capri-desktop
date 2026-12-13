@@ -1245,6 +1245,26 @@ html[data-motion='reduced'] .panel[data-kind='alert'] .panel__state {
 .senses__stop:hover { color: var(--paper); }
 
 [data-motion='reduced'] .senses__mic.is-live { animation: none; }
+/* Her hover TALK button: the pointer on her, one click starts press-to-talk (app.js). It rides
+   beside her head and is never over her, so it cannot be mistaken for her. */
+.talk {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 40;
+  padding: 6px 12px;
+  font: 700 11px/1 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  letter-spacing: .18em;
+  color: #f5f7fb;
+  background: #0b0812d9;
+  border: 1px solid #ff2152;
+  border-radius: 2px;
+  cursor: pointer;
+  box-shadow: 0 0 12px #ff215255;
+}
+.talk:hover,
+.talk:focus-visible { background: #ff2152; color: #0b0812; }
+
 /* Optional Capri cursor theme. The renderer protocol serves these local assets on every OS. */
 html[data-capri-cursor="windows"] *,
 html[data-capri-cursor="animated"] * {

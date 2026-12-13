@@ -1,6 +1,6 @@
 {
   "name": "capri-desktop",
-  "version": "2.9.5",
+  "version": "2.9.6",
   "description": "Capri, the Project Capricorn construct, living on your desktop and narrating what Claude Code is doing.",
   "author": {
     "name": "jsaber and contributors",
@@ -40,6 +40,10 @@
     "dist:all": "npm run dist && npm run dist:32 && npm run dist:linux",
     "test:character": "node --test tests/character.test.js",
     "test:senses": "node --test tests/senses.test.js",
+    "test:ears-local": "node --test tests/ears-local.test.js",
+    "test:ears-wav": "node --test tests/ears-wav.test.js",
+    "test:presence": "node --test tests/presence.test.js",
+    "test:sizes": "node --test tests/sizes.test.js",
     "test:bond": "node --test tests/bond.test.js",
     "test:jealousy": "node --test tests/jealousy.test.js",
     "test:ring": "node --test tests/ring.test.js",

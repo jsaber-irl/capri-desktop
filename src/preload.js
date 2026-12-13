@@ -262,6 +262,8 @@ contextBridge.exposeInMainWorld('host', {
   // her senses and her hands (vision, voice-in, window and messenger control)
   see: (request) => ipcRenderer.invoke('eyes:see', request),
   transcribe: (request) => ipcRenderer.invoke('stt:transcribe', request),
+  earsModels: () => ipcRenderer.invoke('ears:models'), // her local models: installed, catalog, picked
+  earsChooseDir: () => ipcRenderer.invoke('ears:chooseDir'),
   sttSetup: (choice) => ipcRenderer.invoke('stt:setup', choice),
   sttKeyPage: (engine) => ipcRenderer.send('stt:keyPage', engine),
   platform: process.platform, // her ring menu greys out features unavailable on this platform

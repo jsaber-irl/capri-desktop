@@ -6,12 +6,28 @@
 //
 // Groq (a free tier, whisper-large-v3-turbo, good at Russian), OpenAI, or any OpenAI-compatible
 // server on your PC (whisper.cpp, faster-whisper: nothing leaves the machine).
+//
+// 'local' is her own ears (ears-local.js): sherpa-onnx Parakeet or SenseVoice in a folder on this PC.
+// That path writes the recording to a temporary file, runs a local process and deletes it again:
+// there is no address and no request in it, so the audio cannot leave the computer.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const localEars = require('./ears-local');
 
 const ENGINES = {
   groq: { label: 'Groq (free tier)', url: 'https://api.groq.com/openai/v1', key: 'groq', env: 'GROQ_API_KEY', model: 'whisper-large-v3-turbo' },
   openai: { label: 'OpenAI', url: 'https://api.openai.com/v1', key: 'openai', env: 'OPENAI_API_KEY', model: 'whisper-1' },
   custom: { label: 'OpenAI-compatible server', key: 'stt', model: 'whisper-1' },
+  local: { label: 'On this PC (sherpa-onnx)', local: true },
 };
+
+// Is this engine the one that never talks to a service? (main.js: it needs no key, and its picker
+// shows the local models instead of a key page)
+function isLocal(engine) {
+  return ENGINES[engine]?.local === true;
+}
 const KEY_PAGES = { groq: 'https://console.groq.com/keys', openai: 'https://platform.openai.com/api-keys' };
 
 const withCode = (err, code) => Object.assign(err, { code });
@@ -32,6 +48,7 @@ async function failure(res) {
 // Returns the text (may be empty if you said nothing).
 async function transcribe(cfg, keys, { audio, mime = 'audio/webm', lang = '' }) {
   const engine = ENGINES[cfg.sttEngine] ? cfg.sttEngine : 'groq';
+  if (isLocal(engine)) return transcribeHere(cfg, { audio, lang });
   const e = ENGINES[engine];
   const base = (engine === 'custom' ? String(cfg.sttUrl || '') : e.url).replace(/\/+$/, '');
   if (!base) throw withCode(new Error('no address for the speech server'), 'nourl');
@@ -56,4 +73,23 @@ async function transcribe(cfg, keys, { audio, mime = 'audio/webm', lang = '' }) 
   return String(body.text || '').trim();
 }
 
-module.exports = { ENGINES, KEY_PAGES, transcribe };
+// Her own ears: the recording goes to a private temporary file, the local tool reads it, and the
+// file is removed whatever happens. Nothing in this path opens a connection.
+let tempCount = 0;
+async function transcribeHere(cfg, { audio, lang }) {
+  const dir = String(cfg.earsModelsDir || '').trim() || localEars.modelsDir(require('electron').app.getPath('userData'));
+  const wav = path.join(os.tmpdir(), `capri-ears-${process.pid}-${Date.now()}-${tempCount++}.wav`);
+  fs.writeFileSync(wav, audio, { mode: 0o600 });
+  try {
+    const text = await localEars.transcribe({ dir, wav, lang, model: cfg.earsModel || 'auto' });
+    return text;
+  } finally {
+    try {
+      fs.unlinkSync(wav);
+    } catch {
+      // (already gone)
+    }
+  }
+}
+
+module.exports = { ENGINES, KEY_PAGES, isLocal, transcribe };

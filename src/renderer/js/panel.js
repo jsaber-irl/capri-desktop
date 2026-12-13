@@ -74,6 +74,7 @@ export class Panel {
     this.onTalk = null;    // (talking: boolean) => void
     this.suspended = false;
     this.paused = false; // her menu's "Hologramme": a recording does not talk (capri.js, app.js)
+    this.silent = false; // her Quiet switch (Ctrl+Alt+P): her own small talk stops, answers and alerts stay
     this.tickerAction = null;
     this.tickerShownAt = 0;
     this.tickerTimer = null;
@@ -179,8 +180,16 @@ export class Panel {
   //       gets what you typed (secret: hidden as you type, a key)
   // progress: a bar under the line, 0..1 (a download)
   // onLeave: () => void, when this message goes (closed, timed out or replaced)
+  // Her Quiet switch (config.quiet, presence.js): a line she says on her own (`life: true`) is dropped.
+  // A reply to something you asked, a reminder and a permission request still come through: staying
+  // quiet never means going deaf, and it never means missing what needs you.
+  setQuiet(on) {
+    this.silent = on === true;
+  }
+
   say(msg) {
     if (this.paused && !whileHologram(msg)) return false; // a recording of her says nothing else
+    if (this.silent && msg.life === true) return false; // Quiet: her own small talk waits
     const cur = this.current;
     // her circular menu is open: it steps aside for what you asked for or must answer, and Claude's
     // news waits for it to be shut (whileMenuOpen)

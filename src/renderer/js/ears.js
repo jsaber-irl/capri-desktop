@@ -9,6 +9,7 @@
 // talks so she doesn't hear herself.
 
 import { lifeLines } from './lines-life.js';
+import { pcmToWav } from './wav.js';
 
 const SILENCE_MS = 1100;      // this long quiet after speech: your turn is over
 const MAX_UTTERANCE = 15000;  // never record longer than this at a stretch
@@ -63,6 +64,10 @@ export class Ears {
     this.chunks = [];
     this.state = 'off';     // 'off' | 'idle' | 'listening' | 'thinking'
     this.recording = false;
+    this.local = false;     // her own ears (sttEngine 'local'): a WAV is written from the microphone
+    this.tap = null;        // the local path's microphone tap, and the silent gain that keeps it running
+    this.tapMute = null;
+    this.pcm = null;        // the numbers of the recording in progress (local path)
     this.speaking = false;  // she's talking: don't listen to her
     this.deviceId = '';     // the microphone picked (''= the system's)
     this.voiceLevel = VOICE_LEVEL;
@@ -91,6 +96,7 @@ export class Ears {
 
   configure(cfg) {
     this.enabled = cfg.ears === true;
+    this.local = cfg.sttEngine === 'local'; // (shapes what she records, not whether she listens)
     this.lang = cfg.lang === 'auto' ? '' : (cfg.lang || 'ru');
     this.voiceLevel = micThreshold(cfg.micSensitivity);
     const out = typeof cfg.audioOut === 'string' ? cfg.audioOut : '';
@@ -353,6 +359,8 @@ export class Ears {
     }
     this.recorder = null;
     this.recording = false;
+    this.pcm = null;
+    this.dropTap();
     this.wakeActive = false;
     for (const track of this.stream?.getTracks() || []) track.stop();
     this.stream = null;
@@ -365,6 +373,28 @@ export class Ears {
   startRecording() {
     if (!this.stream || this.recording) return;
     this.chunks = [];
+    if (this.local) {
+      // A local model reads WAV, not webm: the microphone is tapped as numbers and written as a WAV
+      // when you stop (wav.js). The tap runs through a silent gain: an unconnected tap never runs.
+      this.pcm = [];
+      const tap = this.ctx.createScriptProcessor(4096, 1, 1);
+      tap.onaudioprocess = (event) => {
+        if (this.recording && this.pcm) this.pcm.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+      };
+      const mute = this.ctx.createGain();
+      mute.gain.value = 0;
+      this.analyser.connect(tap);
+      tap.connect(mute);
+      mute.connect(this.ctx.destination);
+      this.tap = tap;
+      this.tapMute = mute;
+      this.recording = true;
+      this.startedAt = performance.now();
+      this.voiceSince = 0;
+      this.silenceSince = performance.now();
+      this.setState('listening');
+      return;
+    }
     try {
       this.recorder = new MediaRecorder(this.stream, { mimeType: pickMime() });
     } catch {
@@ -439,11 +469,39 @@ export class Ears {
   finish() {
     if (!this.recording) return;
     this.recording = false;
+    if (this.tap) {
+      const chunks = this.pcm || [];
+      this.pcm = null;
+      this.dropTap();
+      this.sendPcm(chunks).catch(() => {});
+      return;
+    }
     try {
       this.recorder?.stop(); // fires onstop -> send()
     } catch {
       this.recorder = null;
     }
+  }
+
+  // The local tap's end: what it was plugged into is let go, so nothing keeps running.
+  dropTap() {
+    try {
+      this.analyser?.disconnect(this.tap);
+    } catch {
+      // (already gone)
+    }
+    try {
+      this.tap?.disconnect();
+    } catch {
+      // (already gone)
+    }
+    try {
+      this.tapMute?.disconnect();
+    } catch {
+      // (already gone)
+    }
+    this.tap = null;
+    this.tapMute = null;
   }
 
   async send() {
@@ -456,11 +514,31 @@ export class Ears {
       return;
     }
     this.setState('thinking');
-    const buf = await blob.arrayBuffer();
-    const res = await this.host.transcribe({ audio: buf, mime: blob.type, lang: this.lang }).catch((err) => ({ ok: false, error: err.message, code: err.code }));
+    await this.transcribed(await blob.arrayBuffer(), blob.type);
+  }
+
+  // Her own ears: the same turn, from the numbers the tap kept instead of a webm recording.
+  async sendPcm(chunks) {
+    const spoke = this.voiceSince > 0;
+    this.voiceSince = 0;
+    const rate = this.ctx?.sampleRate || 48000;
+    const total = chunks.reduce((n, chunk) => n + chunk.length, 0);
+    if (!spoke || total < rate * 0.12) {
+      this.afterTurn();
+      return;
+    }
+    this.setState('thinking');
+    await this.transcribed(pcmToWav(chunks, rate), 'audio/wav');
+  }
+
+  // The words, whoever turned the recording into them: her answer when it worked, the reason when it
+  // did not (a key, a missing local model, a server that stayed quiet).
+  async transcribed(audio, mime) {
+    const res = await this.host.transcribe({ audio, mime, lang: this.lang }).catch((err) => ({ ok: false, error: err.message, code: err.code }));
     if (!res?.ok) {
       if (this.callActive) this.onCallError?.(res?.error || this.t.failed);
-      this.panel.say({ kind: 'error', face: 'aside', line: res?.code === 'nokey' ? this.t.needKey : this.t.failed, quote: String(res?.error || '').slice(0, 80), hold: 6000, life: true });
+      const line = res?.code === 'nokey' ? this.t.needKey : (res?.code === 'nomodel' || res?.code === 'nolanguage' || res?.code === 'nobin') ? this.t.noModel : this.t.failed;
+      this.panel.say({ kind: 'error', face: 'aside', line, quote: String(res?.error || '').slice(0, 80), hold: 6000, life: true });
       this.afterTurn();
       return;
     }

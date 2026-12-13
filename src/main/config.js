@@ -5,7 +5,12 @@ const path = require('node:path');
 const { app } = require('electron');
 
 const DEFAULTS = {
-  scale: 0.6,        // sprite scale, 0.6 ≈ 250px tall
+  scale: 0.6,        // sprite scale, 0.6 ≈ 250px tall (her five sizes: 0.35 tiny, 0.45, 0.6, 0.8, 1 giant)
+  ride: false,       // she rides the pointer: her feet follow it, beside it, never on it (presence.js)
+  rideOffset: 0.5,   // how far below the pointer she stands while riding, 0..1
+  wanderWindows: false, // idle for a while, she moves to the top edge of one of your open windows
+  quiet: false,      // her own small talk is off (Ctrl+Alt+P); an answer, a reminder and an alert still come through
+  onTop: false,      // she stays over a full-screen game instead of disappearing behind it
   muted: false,
   volume: 0.7,
   lang: 'auto',      // 'auto' follows the system language (Russian, English or French), or 'ru' / 'en' / 'fr'
@@ -117,7 +122,9 @@ const DEFAULTS = {
   actionMaxMinutes: 60, // how long guarded actions stay allowed before they must be resumed (0: no maximum)
   macAutomationGranted: {}, // Apple Events targets already authorised ({ spotify: true, deezer: true… }): shown as authorised when the macOS permissions window opens
   ears: false,       // she listens to your microphone and writes down what you say (stt.js, ears.js)
-  sttEngine: 'groq', // who turns your voice into text: 'groq', 'openai' or 'custom' (OpenAI-compatible)
+  sttEngine: 'groq', // who turns your voice into text: 'groq', 'openai', 'custom' (OpenAI-compatible) or 'local' (on this PC, ears-local.js)
+  earsModel: 'auto', // 'local': which model folder she listens with ('auto': the installed one that covers your language)
+  earsModelsDir: '', // '' her ears-models folder in her data folder; another folder of sherpa-onnx models otherwise
   sttUrl: '',        // 'custom': http://127.0.0.1:8000/v1 (whisper.cpp, faster-whisper…)
   sttModel: '',      // its model (empty: the engine's default)
   pushToTalk: 'Control+Alt+Space', // hold it to talk to her

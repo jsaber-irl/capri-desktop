@@ -1,4 +1,4 @@
-## **Project Capricorn (2.9.5)**
+## **Project Capricorn (2.9.6)**
 
 Capri, the construct **Project Capricorn** from *Cyberpunk: Edgerunners* (Season 2), lives on your desktop. She watches your coding assistants — **Claude Code**, **Codex**, **Antigravity**, **OpenCode** and **Freebuff**, several at once — teleports around, causes glitches, comments on every action, rushes over when permission is needed, and bursts with joy when the work is finished.
 
@@ -16,11 +16,12 @@ She can also **chat with you** through any AI — **Claude**, Ollama on your com
 - **AI conversation**: local Ollama, Claude, Gemini, GPT, Groq, and other providers. While an answer loads, localized cyberpunk-style commands type out in the chat; simple thanks and apologies receive an immediate reply without waiting for the AI. App-opening confirmations stay brief and are shown only after a successful launch. Capri can speak using Piper, Chatterbox, the system voice, or a cloud service.
 - **Voice health and interruptions**: a read-only **Voice diagnostics** panel in her voice settings shows the selected engine and whether it can speak, the measured voice cache, the last generation and download speeds, the fallback voice and the last repairable errors — codes only, never what was said. A failed engine is spoken once every ten minutes and names the fallback it used. Talking over her stops her at once and drops the rest of that answer; a microphone that changes or disappears is explained and re-opened cleanly; an engine that never starts falls back to the system voice after fifteen seconds. On first setup, a single **My voice** screen asks one question: system voice, a model on this computer, or a cloud voice.
 - **Music sources**: the mini-player reads what plays in your own desktop players and browser tabs, with no account and no token. On macOS a desktop player is read through the system's **Now Playing** session (MediaRemote, the state Control Center shows) and a tab through its page's Media Session data. The card connects no account, asks for no password and keeps no token. The card follows the track, its position and its artwork, and pauses, skips, seeks or repeats where the reader supports it. Its **Aa** button shows the words of the playing sound (LRCLIB, no key, nothing stored).
-- **AI jealousy**: when enabled
-, Capri recognizes supported AI names in browser-tab titles and AI desktop-app windows. Detection is available on Windows, macOS, and Linux; closing rival pages remains Windows-only.
+- **AI jealousy**: when enabled, Capri recognizes supported AI names in browser-tab titles and AI desktop-app windows. Detection is available on Windows, macOS, and Linux; closing rival pages remains Windows-only.
 - **Reminders**: create one-time or recurring reminders in the circular menu, with an in-app alert and a desktop notification when they are due.
 - **Voice input**: speak to Capri using Groq (Whisper), OpenAI Whisper, or an OpenAI-compatible transcription server, including local Whisper servers.
+- **Her ears, on this computer**: a second way to talk to her that sends no audio anywhere. sherpa-onnx **Parakeet TDT** (English, or the 25-language v3) and **SenseVoice** (Chinese, Japanese, Korean, Cantonese, English) run from a models folder in her data folder; a picker set to **Auto** takes the installed model that covers your language, and a **TALK** button appears when the pointer rests on her. The model reads a 16 kHz WAV written from the microphone here, and only the words reach her chat.
 - **Desktop life**: she sits on windows or the taskbar, swings her legs, floats, falls, sleeps, teleports, looks at the satellite, and reacts to the cursor. The tray's **Sit on a window** submenu asks her to sit on one right away; she only does it when there is room above the window and it is not covered.
+- **Sizes, riding and quiet**: five sizes from **Tiny** to **Giant**; **Ride my pointer** moves her feet along with the pointer, beside it and never on it — a teleport, a fall, a window she is moving or a task of hers keeps her where it needs her, and she holds that place for a moment after it ends; **Wander between my windows** moves her to the top edge of one of your open windows when she has been idle a while; **Stay on top of my games** keeps her over a full-screen game, on the macOS full-screen space too. A **Quiet** switch on `Ctrl+Alt+P` stops her own small talk while an answer you asked for, a reminder and a permission request still come through. **Go to sleep** is in the tray and the ring, and she takes it from chat as well ("go to sleep", "va dormir", "иди спать", "wake up" brings her back).
 - **Hologram mode**: turn Capri into a recording of herself from the system tray, just under **Put her away**. She stays asleep and dim, her feelings and dialogue pause, and turning the checkbox off brings her back as she was; the choice is remembered. Coding-assistant permission requests, a chat you open yourself and the setup panels you open yourself still come through; her automatic guides stay paused. Her circular menu cannot be opened on a recording either: a right-click and the tray's **Circular menu** entry do nothing, and a menu already open steps aside.
 - **Click-through**: a separate **Click-through** option (`Ctrl+Alt+T`, or the tray checkbox beside **Hologram**) lets the pointer pass through her window to whatever is under it. She keeps living and talking, she just no longer takes clicks; the choice is remembered between launches and can always be undone from the tray or the shortcut.
 - **Physical interaction**: drag Capri to move her, release with a gesture to throw her, watch her rotate, fall, bounce from the screen's side and top edges, catch window ledges, crash with speed-sensitive effects, and recover from a knockout. Repeated rapid shaking makes her angry.
@@ -342,6 +343,9 @@ Settings are stored in `config.json` in Capri's data directory. Important settin
 | `rhythm`, `hands`, `handsType` | Dancing and window control |
 | `learn`, `memories`, `myLines` | Learning and personalization |
 | `noMind` | No AI at all (the brain picker's last mode): she answers from her own lines and sends nothing to a provider |
+| `ride`, `rideOffset`, `wanderWindows` | she follows the pointer (and how far below it she stands, 0..1), or moves to the top edge of an open window when idle; the pointer waits while she teleports, falls, moves a window or works |
+| `quiet`, `onTop` | her own small talk is off (`Ctrl+Alt+P`); she stays over a full-screen game |
+| `sttEngine`, `earsModel`, `earsModelsDir` | who turns your voice into text (`groq`, `openai`, `custom` or `local`); on this PC, the model used (`auto`: by your language) and the folder of sherpa-onnx models (`''`: her `ears-models` folder) |
 | `personality.md` | Her personality, edited from **Settings → Main menu → Her personality** or by hand in her data folder; her safety rules stay fixed in code after it |
 | `emotions`, `life`, `dj`, `musicAware`, `wander` | Autonomous activities |
 | `possess`, `possessMove` | Window possession and movement |
@@ -408,6 +412,8 @@ These features are disabled by default because they provide access to the screen
 - **Microphone**: `Ctrl+Alt+Space` starts capture, transcription, and a response. Conversation mode keeps the microphone open between turns.
 
 Available transcription engines include Groq (`whisper-large-v3-turbo`), OpenAI (`whisper-1`), and OpenAI-compatible servers such as local `whisper.cpp` or `faster-whisper` instances. Other transcription models can be used through a compatible server when that server supports the configured model. This speech-to-text support is separate from speech synthesis.
+
+**Her ears on this computer** is the one engine that opens no connection at all. Choose **On this PC (sherpa-onnx)** in **Senses → Ears**, put a sherpa-onnx model folder in her `ears-models` folder (a folder with `tokens.txt` and its `.onnx` files is one model), and leave the model on **Auto**: it takes the installed model that covers the interface language — Parakeet TDT 0.6B for English or the 25 European languages, SenseVoice for Chinese, Japanese, Korean, Cantonese and English. The recording is written as a 16 kHz mono WAV in the temporary folder, read by the local `sherpa-onnx-offline` tool, and deleted at once; only the words go to her chat. `CAPRI_EARS_BIN` names the tool when it is not on your `PATH`. While her ears are on, resting the pointer on her shows a **TALK** button that does the same thing as `Ctrl+Alt+Space`.
 
 ### Window control and messages
 
@@ -624,7 +630,7 @@ The data involved depends on the features you enable:
 - Local Ollama, Piper, and Chatterbox stay on your computer.
 - Claude, OpenAI, Gemini, Groq, OpenRouter, Mistral, DeepSeek, NVIDIA Build, and ElevenLabs receive the data necessary for their operation.
 - Vision sends the screenshot to the selected model.
-- Transcription sends audio to the selected speech-recognition engine.
+- Transcription sends audio to the selected speech-recognition engine. The **On this PC (sherpa-onnx)** engine sends nothing: its WAV is written in the temporary folder, read by a local process and deleted.
 - The microphone and vision only operate when enabled.
 - Automatic update mode contacts the official GitHub Releases API periodically and downloads a verified compatible package when one is available. Manual mode contacts GitHub only when you request a check or download; Disabled mode makes no updater requests.
 - Screen memory, appearance skins, game command phrases and the voice diagnostics stay on this computer: they are local files and send nothing.
@@ -636,7 +642,7 @@ Read each cloud provider's privacy policy before using it.
 
 The [capability matrix](documentation/CAPABILITIES.md) documents platform support, permissions, dependencies, and associated tests for each feature. The preparation report copies useful diagnostics without including API keys or private addresses; it now includes the voice block (engine, state, fallback, last generation, error codes and counts) and never a spoken sentence or a key.
 
-`npm run lang:audit` measures what another interface language would cost before anyone starts: the localised strings per file and per language, the gaps already present, and the inline translations in the code. Today it counts 2159 strings (2108 in dictionaries, 51 inline triples in three files), with no gap left between the three languages.
+`npm run lang:audit` measures what another interface language would cost before anyone starts: the localised strings per file and per language, the gaps already present, and the inline translations in the code. Today it counts 2218 strings (2165 in dictionaries, 53 inline triples in three files), with no gap left between the three languages.
 
 ## Troubleshooting
 

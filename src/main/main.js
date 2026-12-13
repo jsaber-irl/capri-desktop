@@ -24,6 +24,8 @@ const { findRivalTitle, parseLinuxWindows } = require('./ai-title');
 const { createMover } = require('./mover');
 const llm = require('./llm');
 const setup = require('./setup');
+const localEars = require('./ears-local'); // her ears on this PC (sherpa-onnx): the model folder and the local tool
+const sizes = require('./sizes'); // her five sizes, Tiny to Giant
 const apps = require('./apps');
 const system = require('./system');
 const launch = require('./launch');
@@ -503,6 +505,9 @@ provision.on('finish', async ({ ok, plan, attention, profile }) => {
   if (ok && (attention || plan.adopt)) sendCommand('testVoice');
 });
 const STT_KEYS = { groq: 'groq', openai: 'openai', custom: 'stt' };
+
+// Where her local models live: a folder you picked, or ears-models beside her settings.
+const earsModelsDir = () => String(config.load().earsModelsDir || '').trim() || localEars.modelsDir(app.getPath('userData'));
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'capri', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
@@ -1012,6 +1017,20 @@ function raiseOverlay({ hard = false } = {}) {
   }
 }
 
+// Her window over a full-screen game (config.onTop). The screen-saver level already keeps her above
+// most windows; a game that takes the whole screen also needs a space that follows you into full
+// screen on macOS, which visibleOnAllWorkspaces gives her. Elsewhere the level is the whole story.
+function applyOnTop() {
+  if (!overlay || overlay.isDestroyed()) return;
+  const onTop = config.load().onTop === true;
+  try {
+    overlay.setVisibleOnAllWorkspaces(onTop, { visibleOnFullScreen: onTop, skipTransformProcessType: true });
+  } catch {
+    // (not supported here: the screen-saver level still keeps her above normal windows)
+  }
+  if (onTop) raiseOverlay({ hard: true });
+}
+
 function createOverlay() {
   overlay = new BrowserWindow({
     ...overlayArea().area,
@@ -1041,6 +1060,7 @@ function createOverlay() {
 
   overlay.setAlwaysOnTop(true, 'screen-saver');
   overlay.setIgnoreMouseEvents(true, { forward: true });
+  applyOnTop();
   // A click-through setting survives a restart: it is put back before she can be clicked at all.
   if (config.load().clickThrough === true) applyClickThrough();
   overlay.loadURL('capri://app/src/renderer/index.html');
@@ -1370,6 +1390,7 @@ function updateConfig(patch) {
   const did = (...keys) => keys.some((k) => changed.includes(k));
   if (did('jealous')) syncTitleWindowTracking();
   if (did('displayId', 'follow')) fitOverlay();
+  if (did('onTop')) applyOnTop();
   if (did('rest')) {
     fitOverlay(); // the taskbar in her window or not
     if (config.load().rest === 'taskbar') raiseOverlay(); // and her legs over it
@@ -1745,10 +1766,27 @@ function buildTray() {
     { label: t.learn, type: 'checkbox', checked: cfg.learn !== false, click: (item) => updateConfig({ learn: item.checked }) },
     { label: t.bond, click: () => sendCommand('bond') },
   ];
+  // Her ears: who turns your voice into words, and — on this PC — which model folder is used. The
+  // local path never sends the audio anywhere (stt.js › ears-local.js), so it needs no key.
+  const earsModels = localEars.scanModels(earsModelsDir());
+  const earsEngine = stt.ENGINES[cfg.sttEngine] ? cfg.sttEngine : 'groq';
+  const earsItems = [
+    ...Object.entries(stt.ENGINES).map(([id, engine]) => ({ label: engine.label, type: 'radio', checked: earsEngine === id, click: () => updateConfig({ sttEngine: id }) })),
+    { type: 'separator' },
+    { label: t.earsModel, enabled: false },
+    { label: t.earsAuto, type: 'radio', checked: !cfg.earsModel || cfg.earsModel === 'auto', click: () => updateConfig({ earsModel: 'auto' }) },
+    ...localEars.MODELS.map((model) => ({
+      label: `${model.name} — ${earsModels.some((found) => found.id === model.id) ? t.earsInstalled : t.earsNotInstalled}`,
+      type: 'radio', checked: cfg.earsModel === model.id, click: () => updateConfig({ earsModel: model.id }),
+    })),
+    { type: 'separator' },
+    { label: t.earsFolder, click: () => { const dir = earsModelsDir(); fs.mkdirSync(dir, { recursive: true }); shell.openPath(dir); } },
+  ];
   const senseItems = [
     { label: t.rhythm, type: 'checkbox', checked: cfg.rhythm === true, click: (item) => updateConfig({ rhythm: item.checked }) },
     { type: 'separator' },
     { label: t.ears, type: 'checkbox', checked: cfg.ears === true, click: (item) => updateConfig({ ears: item.checked }) },
+    { label: `${t.earsEngine}: ${stt.ENGINES[earsEngine]?.label || earsEngine}`, submenu: earsItems },
     { label: t.converse, type: 'checkbox', ...checkboxState(cfg.ears === true, cfg.converse === true), click: (item) => updateConfig({ converse: item.checked }) },
     { label: `${t.pushToTalk}: ${prettyKey(cfg.pushToTalk)}`, enabled: false },
   ];
@@ -1773,7 +1811,7 @@ function buildTray() {
       click: () => updateConfig({ displayId: display.id, follow: false }),
     })),
   ];
-  const sizeItems = [[t.small,0.45],[t.medium,0.6],[t.large,0.8]].map(([label, scale]) => ({ label, type: 'radio', checked: Math.abs(cfg.scale - scale) < 0.01, click: () => updateConfig({ scale }) }));
+  const sizeItems = sizes.SIZES.map(({ id, scale }) => ({ label: t[id], type: 'radio', checked: sizes.sizeFor(cfg.scale) === id, click: () => updateConfig({ scale }) }));
   const themeItems = WINDOW_THEMES.map((theme) => ({ label: t[`theme${theme === 'nightcity' ? 'NightCity' : 'Classic'}`], type: 'radio', checked: (cfg.theme || 'classic') === theme, click: () => updateConfig({ theme }) }));
   const colourItems = THEMES.map((theme) => ({ label: t.themes[theme], type: 'radio', checked: !cfg.activeDataMod && (cfg.colourTheme || 'classic') === theme, click: () => { if (cfg.activeDataMod) dataModsNow().setEnabled(cfg.activeDataMod, false); updateConfig({ activeDataMod: '', colourTheme: theme }); } }));
   const motionItems = [['auto',t.motionAuto],['full',t.motionFull],['reduced',t.motionReduced]].map(([motion,label]) => ({ label, type: 'radio', checked: cfg.motion === motion, click: () => updateConfig({ motion, motionAsked: true }) }));
@@ -1936,6 +1974,12 @@ function buildTray() {
     { label: t.motion, submenu: motionItems },
     { label: t.rest, submenu: restItems },
     { label: t.cursor, type: 'checkbox', checked: cfg.capriCursor === true, click: (item) => updateConfig({ capriCursor: item.checked }) },
+    { type: 'separator' },
+    { label: `${t.quiet} (Ctrl+Alt+P)`, type: 'checkbox', checked: cfg.quiet === true, click: (item) => updateConfig({ quiet: item.checked }) },
+    { label: t.ride, type: 'checkbox', checked: cfg.ride === true, click: (item) => updateConfig({ ride: item.checked }) },
+    { label: t.wanderWindows, type: 'checkbox', checked: cfg.wanderWindows === true, click: (item) => updateConfig({ wanderWindows: item.checked }) },
+    { label: t.onTop, type: 'checkbox', checked: cfg.onTop === true, click: (item) => updateConfig({ onTop: item.checked }) },
+    { label: t.sleep, click: () => sendCommand('sleep') },
     { type: 'separator' },
     { label: t.teleport, click: () => sendCommand('teleport') },
     { label: t.handstand, submenu: handstandItems },
@@ -3357,6 +3401,28 @@ function registerIpc() {
     }
   });
   ipcMain.on('stt:keyPage', (_e, engine) => stt.KEY_PAGES[engine] && shell.openExternal(stt.KEY_PAGES[engine]));
+  // Her ears on this PC: the folder, the families she knows and the models really installed there
+  // (a model needs tokens.txt and its .onnx files), and the one Auto would use for her language.
+  ipcMain.handle('ears:models', () => {
+    const cfg = config.load();
+    const dir = earsModelsDir();
+    return {
+      dir,
+      catalog: localEars.MODELS,
+      installed: localEars.scanModels(dir).map(({ id, files }) => ({ id, name: localEars.familyOf(id)?.name || id, files: files.length })),
+      picked: localEars.resolveModel({ lang: resolveLang(cfg.lang), model: cfg.earsModel || 'auto', dir }),
+      engine: stt.ENGINES[cfg.sttEngine] ? cfg.sttEngine : 'groq',
+      hint: localEars.INSTALL_HINT,
+    };
+  });
+  ipcMain.handle('ears:chooseDir', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(overlay || undefined, {
+      title: 'Capri', properties: ['openDirectory', 'createDirectory'],
+    });
+    if (canceled || !filePaths?.[0]) return { ok: false, error: 'canceled' };
+    updateConfig({ earsModelsDir: filePaths[0] });
+    return { ok: true, dir: filePaths[0] };
+  });
   // which speech-to-text service, and its key or address (the key kept encrypted, like her chat's)
   ipcMain.handle('stt:setup', (_e, { engine, key, url }) => {
     const before = config.load();
@@ -3365,6 +3431,9 @@ function registerIpc() {
     const slot = STT_KEYS[patch.sttEngine || before.sttEngine];
     if (key && slot) patch.apiKeys = { ...before.apiKeys, [slot]: setup.sealKey(String(key).trim()) };
     if (typeof url === 'string' && url.trim()) patch.sttUrl = url.trim();
+    // 'local': the model folder to use ('auto': the installed one that covers your language)
+    if (typeof model === 'string') patch.earsModel = model.trim() || 'auto';
+    if (typeof dir === 'string' && dir.trim()) patch.earsModelsDir = dir.trim();
     return updateConfig(patch);
   });
   // her hands (control.js): all gated on the setting here too, so the overlay can't reach past it
@@ -3675,6 +3744,11 @@ function main() {
     // receives no click of its own, so the tray and this key are the way back.
     globalShortcut.register('Control+Alt+T', () => {
       setClickThrough(config.load().clickThrough !== true);
+    });
+    // One key for her Quiet switch: her own small talk stops, what you ask for and what needs you
+    // still comes through. The tray offers the same switch.
+    globalShortcut.register('Control+Alt+P', () => {
+      updateConfig({ quiet: config.load().quiet !== true });
     });
     // One key stops every desktop action, wherever the user is; the tray offers
     // the same stop and the way back.

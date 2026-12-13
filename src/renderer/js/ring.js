@@ -525,7 +525,9 @@ export class Ring {
       focus: (input) => {
         this.focused = true;
         this.host.focusOverlay?.(true);
-        setTimeout(() => input.focus(), 150);
+        // the keyboard goes to it, but the card does not scroll away from its top (the size, the
+        // switches and the buttons are up there; that field sits far down it)
+        setTimeout(() => input.focus({ preventScroll: true }), 150);
       },
       get open() {
         return self.isOpen;

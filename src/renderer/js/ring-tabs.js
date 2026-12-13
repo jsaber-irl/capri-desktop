@@ -604,6 +604,15 @@ const mic = {
     root.append(note(fmt(m.pttKey, { key: prettyKey(cfg.pushToTalk) }), true));
     root.append(toggle(m.meter, cfg.micMeter !== false, (v) => c.set({ micMeter: v })));
     root.append(row(fmt(m.stt, { engine: m.engines[cfg.sttEngine] || cfg.sttEngine || '…' }), go(c, m.setup, 'setupEars')));
+    // her own ears (sttEngine 'local'): the model on this PC, chosen by name or left on Auto
+    const earsLines = t.ears;
+    root.append(heading(earsLines.model));
+    root.append(pick(
+      [{ id: 'auto', label: earsLines.modelAuto }, ...MODEL_IDS],
+      cfg.earsModel || 'auto',
+      (id) => c.set({ earsModel: id, sttEngine: 'local' }),
+    ));
+    root.append(note(cfg.sttEngine === 'local' ? earsLines.localHint : earsLines.modelAuto, true));
 
     // the live part
     const cells = [...meter.querySelectorAll('i')];
@@ -1926,7 +1935,15 @@ const voice = {
 // ---------- More ----------
 
 const LANGS = [['auto', null], ['ru', 'Русский'], ['en', 'English'], ['fr', 'Français']];
-const SIZES = [['small', 0.45], ['medium', 0.6], ['large', 0.8]];
+// Her five sizes, Tiny to Giant (main/sizes.js and presence.js carry the same numbers).
+const SIZES = [['tiny', 0.35], ['small', 0.45], ['medium', 0.6], ['large', 0.8], ['giant', 1]];
+
+// Her own ears' models (main/ears-local.js MODELS): what the picker in the Senses tab offers.
+const MODEL_IDS = [
+  { id: 'parakeet-en', label: 'Parakeet EN' },
+  { id: 'parakeet-multi', label: 'Parakeet 25' },
+  { id: 'sensevoice', label: 'SenseVoice' },
+];
 
 function dateTimeInputValue(at, timeZone) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
@@ -1949,6 +1966,13 @@ const more = {
     const size = SIZES.reduce((best, [id, scale]) => (Math.abs(scale - (cfg.scale ?? 0.8)) < Math.abs(best[1] - (cfg.scale ?? 0.8)) ? [id, scale] : best), SIZES[2])[0];
     root.append(row(m.size, seg(SIZES.map(([id, scale]) => ({ id, label: m[id], scale })), size, (id) => c.set({ scale: SIZES.find(([s]) => s === id)[1] }))));
     root.append(toggle(m.capriCursor, cfg.capriCursor === true, (on) => c.set({ capriCursor: on })));
+    // where she goes and how loud she is (presence.js): riding the pointer, wandering onto a window,
+    // staying over a game, and the Quiet switch (Ctrl+Alt+P, the tray has it too)
+    root.append(toggle(m.ride, cfg.ride === true, (on) => c.set({ ride: on })));
+    root.append(toggle(m.wanderWindows, cfg.wanderWindows === true, (on) => c.set({ wanderWindows: on })));
+    root.append(toggle(m.onTop, cfg.onTop === true, (on) => c.set({ onTop: on })));
+    root.append(toggle(m.quiet, cfg.quiet === true, (on) => c.set({ quiet: on })));
+    root.append(buttons(go(c, m.sleep, 'sleep')));
     const gamingLabel = c.lang === 'en' ? 'Gaming Mode (quiet presence)' : c.lang === 'ru' ? 'Игровой режим (тихое присутствие)' : 'Gaming Mode (présence discrète)';
     root.append(toggle(gamingLabel, cfg.gamingMode === true, (on) => c.set({ gamingMode: on })));
     root.append(row(m.rest, seg([{ id: 'corner', label: m.corner }, { id: 'taskbar', label: m.taskbar }], cfg.rest || 'corner', (id) => c.set({ rest: id }))));

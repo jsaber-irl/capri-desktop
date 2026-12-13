@@ -337,6 +337,34 @@ Windows features. An operation with no adapter on the current platform is refuse
 or as a silent failure; the same refusal vocabulary is shared with the action guard, the click gate
 and the window mover (`src/main/refusals.js`).
 
+## Speech recognition on this computer
+
+The `local` speech engine (`src/main/ears-local.js`) is the one that opens no network connection: the
+module contains no fetch and no address, and it runs a local tool (`sherpa-onnx-offline`, or the
+path in `CAPRI_EARS_BIN`) once per recording. `src/main/stt.js` writes the recording to
+`os.tmpdir()` with mode 0600, waits for the tool with a 60-second timeout, and deletes the file in a
+`finally` block whatever the outcome. The models are read-only input from her `ears-models` folder
+(or the folder chosen in the tray): Capri never downloads a model by itself, and a folder that does
+not hold `tokens.txt` and its `.onnx` files is skipped. Only the text the tool writes reaches the
+chat, and it travels no further than any typed message would.
+
+The other speech engines still send the audio to the service they name, and the README says which.
+Nothing about the microphone changes because of the local engine: it is off until you turn it on,
+and the badge by the clock says when it is live.
+
+## Her quiet mode and her position
+
+`quiet` (the tray, the ring, `Ctrl+Alt+P` or an order in chat) only stops the lines she says on her
+own: the panel drops a message marked `life: true` and keeps an answer, a reminder, a permission
+request and any setup panel. It changes no permission, stops no sense and sends nothing. The
+`ride`, `wanderWindows` and `onTop` settings move her window or its visibility only: they read the
+pointer through the existing `overlay:cursor` handler and the window list the watcher already
+collects, and they add no new capture, no input injection and no address. Following the pointer is
+suspended by her own moves (`presence.js` `outOfReach()`: a teleport, a fall, a window she carries,
+your hand on her, a hidden or sleeping state, a running job) and for 700 ms after them, so the
+pointer can never pull her out of an action; this is a check inside the same tick and adds no
+capability.
+
 ## Credentials and local data
 
 New provider keys are encrypted with Electron `safeStorage`. Spotify's access and refresh tokens use
@@ -468,7 +496,7 @@ an unsigned artifact as a signed release.
 
 Interface languages are measured rather than guessed. `scripts/lang-audit.js`
 (`npm run lang:audit`) is a read-only tool: it counts the localised strings in the tables and call
-sites and reports the gaps between French, English and Russian. It currently reports 2159 strings and finds no gap between the three languages; it
+sites and reports the gaps between French, English and Russian. It currently reports 2218 strings and finds no gap between the three languages; it
 writes nothing to the repository and adds no interface language, so a new language remains a
 deliberate, measured decision.
 
